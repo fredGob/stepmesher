@@ -17,9 +17,9 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-clean = ["cadquery-ocp>=7.8"]   # kernel OpenCASCADE (module OCP) : nettoyage géométrique du STEP
-                                # avant maillage (ShapeFix_Wireframe). Optionnel : sans lui, le
-                                # nettoyage OCP est simplement désactivé (géométrie brute conservée).
+clean = ["cadquery-ocp>=7.8,<7.9"]   # kernel OpenCASCADE (module OCP) + VTK (cadquery_vtk, `stepmesher pick`)
+                                # nettoyage du STEP, projection des arêtes choisies. Optionnel : sans lui,
+                                # nettoyage désactivé (géométrie brute conservée). 8.0 : absorb_strips cassé.
 
 [project.scripts]
 stepmesher = "stepmesher.cli:main"

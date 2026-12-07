@@ -103,6 +103,47 @@ def cmd_inspect(a):
     return 0
 
 
+def cmd_pick(a):
+    """Fenêtre VTK de sélection des arêtes à garder / supprimer -> <pièce>.keep.json."""
+    from .edgesel import EdgeSelection, sidecar_path
+    step = Path(a.file)
+    if not step.exists():
+        print(f"introuvable : {step}", file=sys.stderr)
+        return 2
+    out = Path(a.out) if a.out else sidecar_path(step)
+    if a.show:
+        if not out.exists():
+            print(f"aucune sélection : {out}")
+            return 1
+        sel = EdgeSelection.load(out)
+        for act, lab in (("keep", "à garder"), ("remove", "à supprimer")):
+            rs = sel.by_action(act)
+            print(f"{len(rs):4d} arête(s) {lab} ({sum(r.length for r in rs):.1f} mm), "
+                  f"{len({r.chain for r in rs if r.chain >= 0})} ligne(s) entière(s)")
+        print(f"STEP d'origine : {sel.step}  ({sel.created})")
+        return 0
+    try:
+        from .pick.app import PickApp
+    except ImportError as e:
+        print(f"VTK introuvable ({e}) : pip install vtk (ou cadquery-ocp, qui l'embarque)", file=sys.stderr)
+        return 2
+    from .pick.scene import build_scene
+    cfg = load_config(a.config)
+    print(f"lecture de {step.name} ...", flush=True)
+    scene = build_scene(step, size=a.size, target_unit=cfg["general"]["occ_target_unit"])
+    print(f"{scene.n_faces} faces, {len(scene.curves)} arêtes ({scene.seconds:.1f} s)")
+    app = PickApp(step, scene, out_path=out, offscreen=bool(a.screenshot))
+    if a.screenshot:
+        app.set_view()
+        app.snapshot(a.screenshot)
+        print(f"capture : {a.screenshot}")
+        return 0
+    sel = app.run()
+    n = {act: len(sel.by_action(act)) for act in ("keep", "remove")}
+    print(f"sélection : {n['keep']} arête(s) à garder, {n['remove']} à supprimer -> {out}")
+    return 0
+
+
 def cmd_gen(a):
     from .testdata.synth import generate_all
     for name, p in generate_all(a.directory).items():
@@ -148,6 +189,16 @@ def main(argv=None):
     common(si)
     si.add_argument("--json", action="store_true")
     si.set_defaults(fn=cmd_inspect)
+
+    sp = sub.add_parser("pick", help="fenêtre VTK : choisir les arêtes à garder / supprimer (piece.keep.json)")
+    sp.add_argument("file")
+    sp.add_argument("--config", help="fichier TOML surchargeant la configuration par défaut")
+    sp.add_argument("--out", help="fichier de sélection (défaut : <pièce>.keep.json à côté du STEP)")
+    sp.add_argument("--size", type=float, metavar="MM", help="taille des triangles d'affichage")
+    sp.add_argument("--show", action="store_true", help="résumer la sélection existante, sans fenêtre")
+    sp.add_argument("--screenshot", metavar="PNG", help="capture hors écran, sans interaction")
+    sp.add_argument("-v", "--verbose", action="store_true")
+    sp.set_defaults(fn=cmd_pick)
 
     sg = sub.add_parser("gen-testdata", help="générer les pièces synthétiques de test")
     sg.add_argument("directory")

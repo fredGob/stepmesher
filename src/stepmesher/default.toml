@@ -60,6 +60,17 @@ occ_strip_max_width_mm = 0.6    # TÉTRA : faces-lanières plus étroites (2A/P,
                                 # d'un congé R4 : bande de tétras minuscules, ferrures). 0 = désactivé
 occ_strip_tangent_deg = 3.0     # voisine tangente : écart des normales le long de l'arête commune
 
+[edges]
+# Arêtes choisies par l'utilisateur (`stepmesher pick piece.stp` -> `piece.keep.json` à côté du STEP),
+# lues automatiquement par `stepmesher mesh`. « garder » : ligne de lâcher de plis, contour à respecter ;
+# « supprimer » : arête parasite. Identifiées par leurs points (pas leur numéro).
+enabled = true                  # lire <pièce>.keep.json s'il existe
+imprint = true                  # arête gardée sur une peau : projetée et imprimée sur la peau d'en face (OCP)
+match_tol_mm = 0.05             # écart max entre une arête enregistrée et la courbe du modèle
+coincident_tol_mm = 0.3         # projection déjà présente sur la peau d'en face (ligne visible des deux côtés)
+imprint_timeout_s = 600.0       # délai de la projection / découpe (sous-processus)
+lines_file = ""                 # INTERNE (rempli par le traitement) : lignes gardées / supprimées + projections
+
 [analysis]
 sample_size_frac = 0.01         # taille de la triangulation d'analyse (fraction de diagonale)
 sample_size_max_mm = 20.0       # ... plafonnée (grandes pièces : diag 11 m -> 110 mm, trop grossier ; 0 = sans)

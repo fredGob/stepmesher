@@ -175,6 +175,14 @@ def run_attempt(analysis_json: str, recipe: dict, cfg_data: dict, out_prefix: st
                     except Exception:  # noqa: BLE001
                         pass
                 prot[nodes_on_curves(qm, set(res["sizing"].get("hole_curves", [])))] = True
+                # lignes gardées par l'utilisateur (lâchers de plis) : leurs nœuds, bouts sur le
+                # contour compris, ne glissent pas
+                kept = [int(c) for c in (getattr(pa, "kept_curves", None) or [])]
+                if kept:
+                    if n2o is not None:
+                        cm = {int(k): int(v) for k, v in pa.skin_curve_map.items()}
+                        kept = [cm[c] for c in kept if c in cm]
+                    prot[nodes_on_curves(qm, kept)] = True
                 # arcs du contour imposés : nœuds intérieurs fixes, extrémités libres (une facette
                 # de 1 mm coincée entre deux arcs doit pouvoir s'élargir, part_014)
                 for c in res["strategy_info"].get("contour_arc_list", []):

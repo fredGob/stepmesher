@@ -69,6 +69,11 @@ class PartAnalysis:
     # maillage : dict(face, faces, a=[courbes], b=[courbes], width, length), numéros de brep
     seams: list = field(default_factory=list)
     sliver_faces: list = field(default_factory=list)
+    # arêtes choisies par l'utilisateur (stepmesher pick) : courbes de brep à garder (lignes de
+    # lâcher, projections comprises) / à supprimer du maillage ; info = comptes et messages
+    kept_curves: list = field(default_factory=list)
+    removed_curves: list = field(default_factory=list)
+    user_edges: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         d = asdict(self)
@@ -205,12 +210,72 @@ def _analyze_current(cfg, diag_hint: float | None = None):
     return st, sk, dict(triangulation=t1 - t0, rays=t2 - t1), t_max
 
 
-def _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag, msgs, h0: float = 0.0) -> dict:
+def curve_polylines(eps: float = 0.01, curves=None) -> dict:
+    """Polylignes (flèche < eps) des courbes du modèle gmsh courant."""
+    from ..edgesel import adaptive_sample
+    out = {}
+    for c in (curves if curves is not None else [t for _, t in gmsh.model.getEntities(1)]):
+        try:
+            lo, hi = gmsh.model.getParametrizationBounds(1, c)
+            _, X = adaptive_sample(
+                lambda t, c=c: np.asarray(gmsh.model.getValue(1, c, np.asarray(t, float).tolist())).reshape(-1, 3),
+                float(lo[0]), float(hi[0]), eps=eps)
+            out[int(c)] = X
+        except Exception:  # noqa: BLE001 - courbe dégénérée
+            continue
+    return out
+
+
+def user_edges(cfg, msgs: list) -> dict:
+    """Lignes choisies par l'utilisateur (`[edges] lines_file`, écrit par process._user_edges) ->
+    courbes du modèle courant. Une courbe appartient à une ligne si tous ses points (hors 0,25 mm
+    à chaque bout : sommets déplacés par le nettoyage) en sont à moins de match_tol_mm."""
+    e = cfg.data.get("edges", {})
+    lf = e.get("lines_file", "")
+    if not lf or not Path(lf).exists():
+        return {}
+    from ..edgesel import match_curves
+    d = json.loads(Path(lf).read_text())
+    tol = float(e.get("match_tol_mm", 0.05))
+    poly = curve_polylines()
+    out = dict(kept_curves=set(), removed_curves=set())
+    lost = dict(keep=0, remove=0)
+    for action, key in (("keep", "kept_curves"), ("remove", "removed_curves")):
+        for P in d.get(action, []):
+            m = match_curves(np.asarray(P, float), poly, tol, end_skip=0.25)
+            if not m["tags"]:
+                lost[action] += 1
+            out[key].update(m["tags"])
+    both = out["kept_curves"] & out["removed_curves"]
+    out["removed_curves"] -= both                 # garder l'emporte
+    info = dict(kept=len(out["kept_curves"]), removed=len(out["removed_curves"]), lost=lost,
+                conflicts=len(both))
+    msgs.append(f"arêtes de l'utilisateur : {info['kept']} courbe(s) gardée(s), {info['removed']} à supprimer"
+                + (f" ; introuvables : {lost['keep']} gardée(s), {lost['remove']} à supprimer"
+                   if lost["keep"] or lost["remove"] else ""))
+    return dict(kept_curves=sorted(out["kept_curves"]), removed_curves=sorted(out["removed_curves"]), user_edges=info)
+
+
+def _mid_points(curves) -> list:
+    pts = []
+    for c in curves:
+        try:
+            lo, hi = gmsh.model.getParametrizationBounds(1, c)
+            pts.append(list(gmsh.model.getValue(1, c, [0.5 * (lo[0] + hi[0])])))
+        except Exception:  # noqa: BLE001
+            continue
+    return pts
+
+
+def _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag, msgs, h0: float = 0.0,
+                  kept_curves=(), removed_curves=()) -> dict:
     """Topologie virtuelle de la peau (occ.virtual) : sommets parasites du contour supprimés
     dans un modèle de maillage à part. Renvoie les champs skin_* de PartAnalysis (vides si
     désactivé, sans effet ou si une courbe de peau n'a pas de correspondance)."""
     m = cfg["mesh"]
     if not m.get("virtual_topology", False) or not ref_faces:
+        if removed_curves:
+            msgs.append("arêtes à supprimer ignorées : topologie virtuelle désactivée ([mesh] virtual_topology)")
         return {}
     t0 = time.time()
     try:
@@ -221,14 +286,24 @@ def _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag,
         max_slice = float(m.get("virtual_slices_max_frac", 0.4)) * h0 if m.get("virtual_slices", False) else 0.0
         r = build_virtual_skin(str(brep), rf, str(out), float(m.get("virtual_topology_max_edge_mm", 3.0)),
                                float(m.get("virtual_topology_max_turn_deg", 15.0)), max_slice,
-                               float(m.get("virtual_slices_max_dev_mm", 0.05)))
+                               float(m.get("virtual_slices_max_dev_mm", 0.05)),
+                               protected_pts=_mid_points(kept_curves), removed_pts=_mid_points(removed_curves))
         groups = {int(k): [int(t) for t in v] for k, v in (r.get("groups") or {}).items()}
+        user_groups = {int(k): [int(t) for t in v] for k, v in (r.get("user_groups") or {}).items()}
         info = dict(status=r["status"], merged={str(k): v for k, v in r["faces"].items()},
-                    slice_groups={str(k): v for k, v in groups.items()}, messages=r["messages"][:10])
+                    slice_groups={str(k): v for k, v in groups.items()},
+                    user_groups={str(k): v for k, v in user_groups.items()}, messages=r["messages"][:10])
+        # messages des arêtes de l'utilisateur : toujours au journal (faces réunies ou refus)
+        for mm in r["messages"]:
+            if mm.startswith(("faces ", "arête à supprimer", "arêtes à supprimer")) or "malgré l'arête" in mm:
+                msgs.append("arêtes à supprimer : " + mm if not mm.startswith("arêtes à supprimer") else mm)
         if r["status"] != "done":
+            if removed_curves:
+                msgs.append(f"arêtes à supprimer sans effet : topologie virtuelle {r['status']}")
             return dict(skin_info=info)
         ref_curves = {c for f in ref_faces for c in face_curves.get(f, [])}
-        # courbes entre deux tranches fusionnées : intérieures à la face virtuelle, sans correspondance
+        # courbes entre deux tranches fusionnées (ou entre deux faces réunies par l'utilisateur) :
+        # intérieures à la face virtuelle, sans correspondance
         inner = {c for g in groups.values() for c in ref_curves
                  if sum(c in face_curves.get(f, []) for f in g) >= 2}
         old = {}
@@ -239,11 +314,14 @@ def _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag,
         missing = sorted(ref_curves - inner - set(maps["curve_map"]))
         if missing:
             info.update(status="rejected", reason=f"courbes de peau sans correspondance : {missing[:10]}")
+            if removed_curves:
+                msgs.append("arêtes à supprimer sans effet : topologie virtuelle rejetée (" + info["reason"] + ")")
             return dict(skin_info=info)
         info["seconds"] = round(time.time() - t0, 2)
         n = sum(len(v) for v in r["faces"].values())
         msgs.append(f"topologie virtuelle : {n} courbe(s) fusionnée(s) sur {len(r['faces'])} face(s) de peau"
-                    + (f", {sum(len(g) for g in groups.values())} tranches fusionnées en {len(groups)} face(s)"
+                    + (f", {sum(len(g) for g in groups.values())} faces fusionnées en {len(groups)}"
+                       + (f" (dont {len(user_groups)} réunie(s) à travers des arêtes supprimées)" if user_groups else "")
                        if groups else ""))
         return dict(skin_brep=str(out), skin_face_map=maps["face_map"], skin_curve_map=maps["curve_map"],
                     skin_face_groups=groups, skin_info=info)
@@ -355,10 +433,16 @@ def prepare_part(step_path: str | Path, workdir: str | Path, cfg, reference_skin
     min_hole_d = min((h["diameter"] for h in holes_kept), default=float("inf"))
     fv = feature_vector(kind, cls, diag, dims, len(bends), len(holes_kept), min_bend_r, min_hole_d, len(zones))
     t_ref = cls.get("t_median") or t_med
+    ue = {}
+    try:
+        ue = user_edges(cfg, msgs)
+    except Exception as e:  # noqa: BLE001
+        msgs.append(f"arêtes de l'utilisateur : correspondance en échec ({type(e).__name__}: {e})"[:200])
     skin = _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag, msgs,
-                         cfg.target_size(diag, t_ref if t_ref and t_ref > 0 else 1.0))
+                         cfg.target_size(diag, t_ref if t_ref and t_ref > 0 else 1.0),
+                         ue.get("kept_curves", []), ue.get("removed_curves", []))
     timings["total"] = time.time() - T0
-    return PartAnalysis(**skin, seams=seams, sliver_faces=slivers,
+    return PartAnalysis(**skin, **ue, seams=seams, sliver_faces=slivers,
         source=str(step_path), brep=str(brep), tri_file=str(tri_file), import_info=dict(
             healing=ir.healing, raw=ir.raw.as_dict(), final=ir.final.as_dict()),
         invariants=inv, exact_hash=ehash, features=fv, diag=diag, obb_dims=[float(x) for x in dims],

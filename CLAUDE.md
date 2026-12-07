@@ -17,6 +17,8 @@ stepmesher mesh stps_test/ -o out/                  # lot ; summary.csv + par pi
 stepmesher inspect piece.stp                        # analyse seule
 stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
+stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
+                                                   # (lu automatiquement par `stepmesher mesh`)
 pytest -m "not real"                               # 141 tests synthétiques, ~1 min (20 cœurs)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
@@ -383,6 +385,53 @@ Trois causes, aucune propre à ces pièces :
 absorption des faces-lanières (`occ/clean.absorb_strips`) ; contrôles tétra numpy (`mesh/tetcheck.py`) ;
 pièces en T / tétra direct : seuil plat 0,09 ; micro-arêtes < 0,3 mm effondrées si tétras plats imposés.
 
+**07/12/2026 (conteneur cloud) — arêtes imposées par l'utilisateur (`stepmesher pick`)** : Fred,
+pièce composite à LÂCHERS DE PLIS : « dès que je change de pièce, le maillage n'est pas propre » ;
+il veut cliquer les arêtes à respecter dans une interface VTK. Choix validés : commande `pick` +
+fichier `piece.keep.json` lu automatiquement par `mesh` ; lâchers = RANGÉES ALIGNÉES (nœuds sur
+chaque ligne, projetée sur la peau de référence ; la rampe reste lissée entre les lignes) ; modes
+arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; essai sur upper part_002.
+- `edgesel.py` (numpy seul) : format `stepmesher-edges` v1 (action keep/remove, points
+  échantillonnés à flèche < 0,005 mm, longueur, chaîne, sha1 du STEP) ; identification
+  GÉOMÉTRIQUE (distance point-polyligne), jamais par numéro (le nettoyage OCP renumérote) ;
+- `pick/scene.py` (import gmsh brut, polylignes, triangulation d'affichage ; part_002 : ~20 s,
+  219 000 triangles) + `pick/app.py` (VTK : survol jaune, clic sans glisser, Maj+clic =
+  `tangent_chain` virage < 20°, g/x, Ctrl+Z/S, t, r, h, q ; arête la plus proche À L'ÉCRAN parmi
+  celles de la face pointée et de ses voisines, 14 px ; `--screenshot` hors écran) ;
+- `occ/imprint.py` (sous-processus, `process._user_edges`) : arête gardée bordée par 2 faces
+  peu angulées -> rayons selon la normale intérieure (`IntCurvesFace_ShapeIntersector`, 1re face
+  touchée hors faces adjacentes, normale opposée) -> `BRepAlgo_NormalProjection` sur la peau
+  d'en face -> segments reliés en fils (`ConnectEdgesToWires`) -> `BRepFeat_SplitShape` (repli
+  `BRepAlgoAPI_Splitter`). Acceptée si solides inchangés, valide, faces en plus, aire des faces
+  coupées = somme des morceaux à 1e-5 (intégration ADAPTATIVE : la défaut se trompe de 10 % sur
+  le volume de part_002). Ligne déjà présente en face (< 0,3 mm) : rien à faire ;
+- analyse (`pipeline.user_edges`, `[edges] lines_file` interne écrit dans une copie de la
+  config) : courbes gardées / supprimées (garder l'emporte) ; gardées = jamais concaténées par la
+  topologie virtuelle ni `merge_slices`, nœuds protégés de `relax_boundary` ;
+- supprimées (`occ/virtual.merge_removed`, AVANT la simplification du contour) : arête
+  intérieure entre 2 faces de peau tangentes (< 10°) -> faces réunies sur la surface d'un membre
+  (écart < 0,05 mm), contours = arêtes d'origine (partage conservé), groupes composés avec ceux
+  de `merge_slices` (`skin_face_groups`, `reclassify_groups`) ; sommets libérés et arêtes du
+  contour à supprimer -> sommet retiré sauf vrai coin (>= `USER_CORNER_DEG` = 30°) ; refus motivé
+  si ligne sélectionnée en partie, faces non tangentes ou surfaces différentes (pas de surface
+  commune reconstruite pour l'instant).
+- **Résultat part_002** (18 arêtes de lâchers choisies sur 4 lignes) : 18 lignes imprimées sur la
+  face moule (222 -> 240 faces, ~18 s), 66 nœuds exactement sur chaque ligne (36 + nœuds décalés
+  sans sélection), 22 740 -> 24 256 SC8R, OK_APPROX, jacobien min 0,358, ~4 min ; plaque
+  synthétique : ligne de jonction supprimée -> 25 -> 5 nœuds dessus. Tests `tests/test_edges.py`
+  (8) + 2 dans `tests/test_virtual.py`.
+- **Environnement** : cadquery-ocp **7.8** (la 8.0 casse `absorb_strips` -> `pyproject` borné
+  `<7.9`) ; VTK = `cadquery_vtk` 9.3 (dépendance de cadquery-ocp) ; dans un conteneur sans écran :
+  `xvfb-run` (pas d'EGL dans cadquery_vtk, OSMesa absent).
+- **État de la copie reçue le 07/12** (« j'ai peut-être raté la copie ») : `llm/` et
+  `tests/test_llm.py` de nouveau présents (supprimés le 29/09 sur la machine Linux), pas de
+  `tests/test_seams.py` alors que le code des coutures est là ; `tet_netgen.py` / `tetcheck.py`
+  (20/10, Windows) présents ; `__pycache__` et `.egg-info` suivis par git (à ignorer).
+- **Questions ouvertes à Fred** : petite pièce composite classée `fitting` -> tétra direct
+  (`[family] tet_direct`), SC8R jamais tenté : ne pas dévier si un `.keep.json` existe / pièce à
+  épaisseur variable ? ; suppression d'arête entre faces de surfaces différentes (reconstruire
+  une surface commune ?) ; sa propre pièce composite pour valider.
+
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),
    nombre d'éléments en travers ; taille min / taille voisine (gradient) par face ;
@@ -521,6 +570,9 @@ pendant un lot fait planter les sous-processus** (ils relisent le fichier).
 
 ## Pièges connus
 
+- `stepmesher pick` / tests VTK dans un conteneur sans écran : `xvfb-run -a ...` (sinon
+  segfault du rendu hors écran). Sélections : jamais de numéros d'entités gmsh (renumérotés par
+  le nettoyage OCP et l'empreinte des lignes), toujours des points.
 - Ne jamais `pkill -f <motif>` si le motif figure dans la commande courante (tue le shell).
   Faire `pgrep ... > pids` puis `kill $(cat pids)` dans une commande séparée.
 - Scripts utilisant `run_isolated` : garde `if __name__ == "__main__":` obligatoire (spawn).

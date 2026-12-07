@@ -163,9 +163,11 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
     log.addHandler(fh)
     try:
         log.info("=== %s ===", step.name)
+        # ---------- arêtes choisies par l'utilisateur (stepmesher pick -> <pièce>.keep.json) ----------
+        step_in, cfg = _user_edges(step, work, cfg, report)
         # ---------- nettoyage géométrique OCP (systématique) : micro-arêtes effondrées ----------
-        raw_step = step
-        step_c = _clean_step_occ(step, work, cfg, report)
+        raw_step = step_in
+        step_c = _clean_step_occ(raw_step, work, cfg, report)
         cleaned = str(step_c) != str(raw_step)   # OCP a réellement modifié la géométrie
         has_microfix = bool(cfg["healing"].get("small_edge_tol_mm"))
 
@@ -327,6 +329,60 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
         fh.close()
         if not keep_work:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path, Config]:
+    """Sélection de l'utilisateur (`piece.keep.json` à côté du STEP, écrit par `stepmesher pick`) :
+    arêtes gardées projetées et imprimées sur la peau d'en face (occ/imprint.py, sous-processus),
+    puis fichier des lignes (gardées + projections, supprimées) transmis à l'analyse par la
+    configuration de la pièce (`[edges] lines_file`). Retourne (STEP à utiliser, configuration)."""
+    e = cfg.data.get("edges", {})
+    if not e.get("enabled", True):
+        return step, cfg
+    from .edgesel import EdgeSelection, file_sha1, find_sidecar
+    sp = find_sidecar(step)
+    if sp is None:
+        return step, cfg
+    try:
+        sel = EdgeSelection.load(sp)
+    except Exception as ex:  # noqa: BLE001
+        log.error("sélection d'arêtes illisible (%s) : %s -> ignorée", sp.name, ex)
+        report["edges"] = dict(file=str(sp), status="error", reason=str(ex)[:200])
+        return step, cfg
+    keep, remove = sel.by_action("keep"), sel.by_action("remove")
+    info = dict(file=str(sp), keep=len(keep), remove=len(remove), status="read")
+    log.info("sélection d'arêtes %s : %d à garder, %d à supprimer", sp.name, len(keep), len(remove))
+    try:
+        if sel.step_sha1 and sel.step_sha1 != file_sha1(step):
+            log.warning("sélection faite sur une autre version du STEP : correspondance géométrique seule")
+            info["step_changed"] = True
+    except OSError:
+        pass
+    out_step = step
+    lines_keep = [r.points for r in keep]
+    if keep and e.get("imprint", True):
+        t0 = time.time()
+        r = run_isolated("stepmesher.occ.imprint:imprint_job",
+                         dict(src=str(step), out_path=str(work / "imprinted.step"), out_json=str(work / "imprint.json"),
+                              selection=str(sp), tol=float(e.get("match_tol_mm", 0.05)),
+                              coincident_tol=float(e.get("coincident_tol_mm", 0.3))),
+                         work / "imprint.json", timeout=float(e.get("imprint_timeout_s", 600.0)))
+        info.update(imprint=r.get("status"), imprint_messages=r.get("messages", r.get("reasons", [])),
+                    imprint_stats=r.get("stats", {}), imprint_s=round(time.time() - t0, 1))
+        for m in info["imprint_messages"]:
+            log.info("arêtes gardées : %s", m)
+        if r.get("status") == "imprinted":
+            out_step = Path(r["path"])
+            lines_keep += r.get("lines", [])
+        elif r.get("status") not in ("unchanged",):
+            log.warning("arêtes gardées : projection / découpe %s -> lignes gardées sur leur peau seulement",
+                        r.get("status"))
+    lf = work / "edge_lines.json"
+    lf.write_text(json.dumps(dict(keep=lines_keep, remove=[r.points for r in remove])))
+    cfg = Config(cfg.to_dict())
+    cfg.data["edges"]["lines_file"] = str(lf)
+    report["edges"] = info
+    return out_step, cfg
 
 
 def _clean_step_occ(step: Path, work: Path, cfg: Config, report: dict,

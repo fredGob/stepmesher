@@ -29,12 +29,22 @@ Sous Linux, le module `gmsh` de pip a besoin de quelques bibliothèques système
 sudo apt-get install libglu1-mesa libxft2 libxinerama1 libxcursor1 libfontconfig1 libxrender1
 ```
 
+Kernel OpenCASCADE (module OCP : nettoyage du STEP, projection des arêtes choisies, topologie
+virtuelle) **et VTK** (interface `stepmesher pick`, fourni par `cadquery_vtk`) :
+
+```bash
+pip install -e .[clean]     # cadquery-ocp 7.8.x (la 8.0 casse l'absorption des faces-lanières)
+```
+
 ## 2. Utilisation
 
 ```bash
 # mailler un fichier, plusieurs fichiers ou un dossier (récursif avec -r)
 stepmesher mesh piece.stp -o out/
 stepmesher mesh stps_test/ -o out/ -r
+
+# choisir à la souris les arêtes à garder (lâchers de plis) ou à supprimer (§ 2.1)
+stepmesher pick piece.stp            # écrit piece.keep.json, lu ensuite par `mesh`
 
 # analyse seule : épaisseurs, paliers, peaux, plis, trous, temps
 stepmesher inspect piece.stp
@@ -82,6 +92,37 @@ les inclure. Les noms `*PART` dupliques sont copies dans `<master>_includes/` av
 un nom unique en mode include, sans modifier les fichiers sources.
 
 Code retour : 0 si toutes les pièces sont `OK`, `OK_APPROX` ou `OK_TET`, 1 sinon.
+
+### 2.1 Arêtes imposées par l'utilisateur (`stepmesher pick`)
+
+Pour une pièce composite à lâchers de plis, le maillage automatique ne sait pas quelles lignes
+comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre VTK :
+
+| Action | Effet |
+|---|---|
+| clic gauche (sans glisser) | ajoute / retire l'arête survolée (jaune) |
+| Maj + clic | toute la ligne tangente (arêtes qui se prolongent sans virage > 20°) |
+| `g` / `x` | mode « garder » (vert) / « supprimer » (rouge) |
+| Ctrl+Z / Ctrl+S | annuler / enregistrer |
+| `t` / `r` / `h` | faces transparentes / recadrer / aide |
+| `q` ou Échap | quitter (enregistre si modifié) |
+
+La sélection est écrite à côté du STEP (`piece.keep.json`, arêtes décrites par leurs points :
+indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automatiquement** :
+
+- **arête à garder** (ligne de lâcher sur la peau de dessus) : projetée selon la normale sur la
+  peau d'en face (face moule) et imprimée dans le STEP (découpe OCP, solide contrôlé : validité,
+  aires inchangées) ; le maillage porte alors une rangée de nœuds sur la ligne, des deux côtés.
+  Les lignes gardées ne sont jamais fusionnées par la topologie virtuelle ni déplacées par la
+  relaxation du contour ;
+- **arête à supprimer** : retirée du seul modèle de maillage de la peau de référence — arête du
+  contour : son sommet n'impose plus de nœud (sauf vrai coin > 30°) ; arête intérieure entre
+  deux faces tangentes de même surface (écart < 0,05 mm) : les deux faces sont réunies. Refus
+  motivé dans le journal sinon (faces non tangentes, ligne sélectionnée en partie).
+
+Le rapport JSON (`edges`) et le journal donnent le détail (lignes retrouvées, imprimées,
+supprimées). Options : `--out` (autre fichier), `--size` (finesse d'affichage),
+`--screenshot img.png` (image sans fenêtre). `[edges] enabled = false` ignore les sélections.
 
 ## 3. Sorties (par pièce, dans `-o`)
 
@@ -269,6 +310,8 @@ si au moins une régression. À lancer après toute modification du mailleur.
 | `quality.soft_violation_min_count` | 5 | nombre d'éléments hors cible toujours toléré (petits maillages) |
 | `tet.order` | 2 | 2 = C3D10, 1 = C3D4 |
 | `general.attempt_timeout_s` / `part_time_budget_s` | 600 / 2400 | délais |
+| `edges.enabled` / `imprint` | true / true | lecture de `piece.keep.json` / projection des arêtes gardées |
+| `edges.match_tol_mm` / `coincident_tol_mm` | 0,05 / 0,3 | correspondance des arêtes / ligne déjà présente en face |
 
 ## 9. Tests et résultats
 

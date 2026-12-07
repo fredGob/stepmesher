@@ -1,0 +1,236 @@
+"""Arêtes choisies par l'utilisateur (stepmesher pick) : fichier de sélection, correspondance
+géométrique, chaîne tangente, projection / découpe OCP, prise en compte au maillage, interface VTK.
+
+Pièce synthétique « plaque à lâcher de pli » : dessous plat (face moule, une seule face par
+moitié), dessus à 2,0 mm pour x < 97,3, rampe jusqu'à 107,3, 1,5 mm au-delà ; deux moitiés
+en y (0-50, 50-100) fusionnées : la ligne de lâcher x = 97,3 du dessus = 2 arêtes CAO.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import gmsh
+import numpy as np
+import pytest
+
+from stepmesher.edgesel import (EdgeRecord, EdgeSelection, adaptive_sample, match_curves, point_polyline_distance,
+                                sidecar_path, tangent_at)
+
+X_DROP, X_END = 97.3, 107.3            # abscisses « non rondes » : pas sur la grille par hasard
+
+
+def _write_ply_drop_plate(path: Path) -> Path:
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.option.setNumber("Geometry.OCCBooleanSimplify", 0)     # faces des deux moitiés gardées
+        gmsh.model.add("lacher")
+        occ = gmsh.model.occ
+        prof = [(0, 0), (200, 0), (200, 1.5), (X_END, 1.5), (X_DROP, 2.0), (0, 2.0)]
+        vols = []
+        for y0 in (0.0, 50.0):
+            pts = [occ.addPoint(x, y0, z) for x, z in prof]
+            lines = [occ.addLine(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+            s = occ.addPlaneSurface([occ.addCurveLoop(lines)])
+            ex = occ.extrude([(2, s)], 0, 50, 0)
+            vols += [d for d in ex if d[0] == 3]
+        occ.fuse([vols[0]], [vols[1]])
+        occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+@pytest.fixture(scope="module")
+def plate(tmp_path_factory) -> Path:
+    return _write_ply_drop_plate(tmp_path_factory.mktemp("lacher") / "plaque_lacher.step")
+
+
+def _drop_line_selection(scene, x=X_DROP, z=2.0) -> EdgeSelection:
+    tags = [c for c, X in scene.curves.items()
+            if np.allclose(X[:, 0], x, atol=1e-6) and np.allclose(X[:, 2], z, atol=1e-6)]
+    assert len(tags) == 2, tags
+    recs = [EdgeRecord("keep", scene.curves[c].tolist(), scene.curve_len[c], chain=0, tag=c) for c in tags]
+    return EdgeSelection(step="plaque_lacher.step", records=recs)
+
+
+# ----------------------------------------------------------------------------- numpy seul
+
+def test_selection_roundtrip(tmp_path):
+    sel = EdgeSelection(step="p.stp", records=[
+        EdgeRecord("keep", [[0, 0, 0], [1, 0, 0]], 1.0, chain=3, tag=7),
+        EdgeRecord("remove", [[0, 1, 0], [0, 2, 0]], 1.0)])
+    p = sel.save(tmp_path / "p.keep.json")
+    back = EdgeSelection.load(p)
+    assert [r.action for r in back.records] == ["keep", "remove"]
+    assert back.records[0].chain == 3 and back.records[0].tag == 7
+    assert sidecar_path("/a/b/piece.stp") == Path("/a/b/piece.keep.json")
+    bad = json.loads(p.read_text())
+    bad["edges"][0]["action"] = "garder"
+    (tmp_path / "bad.json").write_text(json.dumps(bad))
+    with pytest.raises(ValueError):
+        EdgeSelection.load(tmp_path / "bad.json")
+
+
+def test_adaptive_sample_chord_error():
+    R = 2000.0                      # longue courbe peu cintrée : le pas uniforme ne suffit pas
+    ev = lambda t: np.c_[R * np.cos(t), R * np.sin(t), 0 * t]  # noqa: E731
+    t, X = adaptive_sample(ev, 0.0, 3.5 / R * 1000, eps=0.005)
+    mid = ev(0.5 * (t[:-1] + t[1:]))
+    assert np.linalg.norm(mid - 0.5 * (X[:-1] + X[1:]), axis=1).max() <= 0.005
+    assert np.allclose(tangent_at(np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]]), -1), [1, 0, 0])
+    assert np.allclose(tangent_at(np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]]), 0), [-1, 0, 0])
+
+
+def test_match_curves_split_and_offset():
+    rec = np.c_[np.linspace(0, 100, 11), np.zeros(11), np.zeros(11)]
+    curves = {1: np.array([[0, 0, 0], [40, 0, 0]]), 2: np.array([[40, 0, 0], [100, 0, 0]]),
+              3: np.array([[0, 0.2, 0], [100, 0.2, 0]]),          # parallèle à 0,2 mm : pas elle
+              4: np.array([[100, 0, 0], [100, 50, 0]])}           # touche le bout seulement
+    m = match_curves(rec, curves, tol=0.05)
+    assert sorted(m["tags"]) == [1, 2] and m["coverage"] > 0.99
+    assert point_polyline_distance(np.array([[50, 3, 0]]), rec)[0] == pytest.approx(3.0)
+
+
+# ----------------------------------------------------------------------------- gmsh / OCP
+
+def test_scene_tangent_chain(plate):
+    from stepmesher.pick.scene import build_scene, tangent_chain
+    sc = build_scene(plate)
+    line = [c for c, X in sc.curves.items()
+            if np.allclose(X[:, 0], X_DROP, atol=1e-6) and np.allclose(X[:, 2], 2.0, atol=1e-6)]
+    assert len(line) == 2
+    assert sorted(tangent_chain(sc, line[0])) == sorted(line)     # ligne entière : les 2 arêtes
+    # bord en y = 0 du dessus : la chaîne s'arrête au coin (virage de 90°)
+    assert all(len(sc.curve_faces[c]) == 2 for c in line)
+
+
+def test_imprint_projects_ply_drop_on_mould_face(plate, tmp_path):
+    pytest.importorskip("OCP")
+    from stepmesher.occ.imprint import imprint_kept_edges
+    from stepmesher.pick.scene import build_scene
+    sel = _drop_line_selection(build_scene(plate))
+    r = imprint_kept_edges(plate, tmp_path / "imp.step", sel)
+    assert r.status == "imprinted", r.messages
+    assert r.stats["projected_edges"] == 2 and r.stats["valid"]
+    assert r.stats["n_faces_after"] == r.stats["n_faces_before"] + 2      # dessous coupé dans les 2 moitiés
+    # la ligne existe maintenant sur la face moule (z = 0)
+    sc2 = build_scene(r.path)
+    assert len([c for c, X in sc2.curves.items()
+                if np.allclose(X[:, 0], X_DROP, atol=1e-4) and np.allclose(X[:, 2], 0.0, atol=1e-4)]) == 2
+    # déjà présente : rien à faire la seconde fois (ligne retrouvée sur la peau d'en face)
+    r2 = imprint_kept_edges(r.path, tmp_path / "imp2.step", sel)
+    assert r2.status == "unchanged" and r2.stats["already_present"] == 2
+
+
+def test_mesh_follows_kept_line(plate, tmp_path, cfg):
+    """Maillage complet : avec la sélection, la face moule (peau de référence) porte une rangée
+    de nœuds sur la ligne de lâcher ; sans, non."""
+    pytest.importorskip("OCP")
+    from stepmesher.pick.scene import build_scene
+    from stepmesher.process import process_part
+    step = tmp_path / "plaque_lacher.step"
+    step.write_bytes(plate.read_bytes())
+
+    def nodes_on_line(rep):
+        inp = Path(rep.get("output", ""))
+        assert inp.is_file(), rep.get("output")
+        X = _inp_nodes(inp)
+        on = X[(np.abs(X[:, 0] - X_DROP) < 1e-3) & (np.abs(X[:, 2]) < 1e-3)]
+        return len(np.unique(np.round(on[:, 1], 3)))
+
+    rep0 = process_part(step, tmp_path / "sans", cfg)
+    n0 = nodes_on_line(rep0)
+    _drop_line_selection(build_scene(step)).save(sidecar_path(step))
+    rep1 = process_part(step, tmp_path / "avec", cfg)
+    assert rep1["status"] in ("OK", "OK_APPROX"), rep1.get("reasons")
+    assert rep1["edges"]["imprint"] == "imprinted"
+    n1 = nodes_on_line(rep1)
+    assert n1 >= 6 > n0
+
+
+def test_mesh_removed_inner_line(plate, tmp_path, cfg):
+    """Ligne de jonction y = 50 de la face moule (deux moitiés) désignée « à supprimer » : les deux
+    faces de peau de référence sont réunies dans le modèle de maillage, maillage toujours valide."""
+    pytest.importorskip("OCP")
+    from stepmesher.pick.scene import build_scene
+    from stepmesher.process import process_part
+    step = tmp_path / "plaque_lacher.step"
+    step.write_bytes(plate.read_bytes())
+    sc = build_scene(step)
+    tags = [c for c, X in sc.curves.items()
+            if np.allclose(X[:, 1], 50.0, atol=1e-6) and np.allclose(X[:, 2], 0.0, atol=1e-6)]
+    assert len(tags) == 1
+    EdgeSelection(step=step.name, records=[EdgeRecord("remove", sc.curves[c].tolist(), sc.curve_len[c], tag=c)
+                                           for c in tags]).save(sidecar_path(step))
+    rep = process_part(step, tmp_path / "out", cfg)
+    assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
+    assert rep["edges"]["remove"] == 1 and "imprint" not in rep["edges"]
+    msgs = " | ".join(rep["analysis"]["messages"])
+    assert "réunies" in msgs, msgs
+
+
+def _inp_nodes(path: Path) -> np.ndarray:
+    X, on = [], False
+    for line in path.read_text().splitlines():
+        if line.startswith("*"):
+            on = line.upper().startswith("*NODE") and "OUTPUT" not in line.upper()
+            continue
+        if on and line.strip():
+            v = line.split(",")
+            X.append([float(v[1]), float(v[2]), float(v[3])])
+    return np.array(X)
+
+
+# ----------------------------------------------------------------------------- interface VTK
+
+def test_pick_app_offscreen(plate, tmp_path):
+    """Clics simulés dans la fenêtre (rendu hors écran, sous-processus : un VTK sans affichage
+    peut planter le processus)."""
+    pytest.importorskip("vtkmodules")
+    script = textwrap.dedent(f"""
+        import json, numpy as np
+        from stepmesher.pick.scene import build_scene
+        from stepmesher.pick.app import PickApp
+        sc = build_scene({str(plate)!r})
+        app = PickApp({str(plate)!r}, sc, out_path={str(tmp_path / 'sel.keep.json')!r}, offscreen=True, size=(800, 600))
+        app.set_view(direction=(0.2, -0.3, 1.0), up=(0, 1, 0))
+        app.win.Render()
+        line = [c for c, X in sc.curves.items() if np.allclose(X[:, 0], 97.3) and np.allclose(X[:, 2], 2.0)]
+        c0 = line[0]
+        X = sc.curves[c0]
+        x, y = app._to_display(X.mean(0)[None])[0]
+        got = app.click(x, y)
+        r1 = sorted(app.state)
+        got2 = app.click(x, y, shift=True)            # ligne entière
+        r2 = sorted(app.state)
+        app.mode = "remove"
+        app.toggle([c0])
+        r3 = {{int(k): v[0] for k, v in app.state.items()}}
+        app.undo_last()
+        p = app.save()
+        app2 = PickApp({str(plate)!r}, sc, out_path=p, offscreen=True, size=(800, 600))
+        app.snapshot({str(tmp_path / 'snap.png')!r})
+        print(json.dumps(dict(c0=c0, line=sorted(line), got=got, r1=r1, r2=r2, r3=r3,
+                              reload=sorted(app2.state), file=str(p))))
+    """)
+    env = dict(os.environ)
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=300)
+    if r.returncode != 0:
+        if any(k in r.stderr for k in ("X server", "DISPLAY", "EGL", "OSMesa")) or r.returncode < 0:
+            pytest.skip(f"rendu VTK indisponible ici ({r.returncode})")
+        raise AssertionError(r.stderr[-2000:])
+    d = json.loads(r.stdout.strip().splitlines()[-1])
+    assert d["got"] == [d["c0"]] and d["r1"] == [d["c0"]]
+    assert d["r2"] == d["line"]                      # Maj+clic : les 2 arêtes de la ligne
+    assert d["r3"][str(d["c0"])] == "remove"          # clés JSON : chaînes
+    assert d["reload"] == d["line"]                  # relu depuis le fichier (correspondance géométrique)
+    sel = EdgeSelection.load(d["file"])
+    assert len(sel.by_action("keep")) == 2 and sel.records[0].chain >= 0
+    assert (tmp_path / "snap.png").stat().st_size > 1000
