@@ -19,7 +19,7 @@ stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
 stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
                                                    # (lu automatiquement par `stepmesher mesh`)
-pytest -m "not real"                               # 141 tests synthétiques, ~1 min (20 cœurs)
+pytest -m "not real"                               # 154 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -423,10 +423,12 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
 - **Environnement** : cadquery-ocp **7.8** (la 8.0 casse `absorb_strips` -> `pyproject` borné
   `<7.9`) ; VTK = `cadquery_vtk` 9.3 (dépendance de cadquery-ocp) ; dans un conteneur sans écran :
   `xvfb-run` (pas d'EGL dans cadquery_vtk, OSMesa absent).
-- **État de la copie reçue le 07/12** (« j'ai peut-être raté la copie ») : `llm/` et
-  `tests/test_llm.py` de nouveau présents (supprimés le 29/09 sur la machine Linux), pas de
+- **État de la copie reçue le 07/12** (« j'ai peut-être raté la copie ») : `llm/`,
+  `strategy/levers.py` et `tests/test_llm.py` de nouveau présents (supprimés le 29/09 avec
+  l'accord de Fred ; plus importés, 2 tests en échec) -> supprimés à nouveau ; pas de
   `tests/test_seams.py` alors que le code des coutures est là ; `tet_netgen.py` / `tetcheck.py`
-  (20/10, Windows) présents ; `__pycache__` et `.egg-info` suivis par git (à ignorer).
+  (20/10, Windows) présents ; `.gitignore` ajouté (`__pycache__`). Suite synthétique :
+  153 passés, 1 sauté.
 - **Questions ouvertes à Fred** : petite pièce composite classée `fitting` -> tétra direct
   (`[family] tet_direct`), SC8R jamais tenté : ne pas dévier si un `.keep.json` existe / pièce à
   épaisseur variable ? ; suppression d'arête entre faces de surfaces différentes (reconstruire
