@@ -24,8 +24,8 @@ from .strategy.runner import run_isolated
 log = logging.getLogger("stepmesher")
 
 SUMMARY_FIELDS = ["part", "status", "memory", "kind", "family", "feasibility", "feasibility_score", "t_median_mm",
-                  "n_zones", "reference_skin", "recipe", "element_type", "n_elements", "sj_min", "sj_p05",
-                  "soft_violation_pct", "small_pct", "jump_pct", "irregular_faces", "irregular_nodes",
+                  "n_zones", "reference_skin", "recipe", "element_type", "n_elements", "sj_min", "sj_p05", "tet_q_min",
+                  "soft_violation_pct", "small_pct", "jump_pct", "skin_irregular_pct", "irregular_faces", "irregular_nodes",
                   "reprojection_max", "thickness_dev_max", "n_attempts", "time_s",
                   "output", "message"]
 
@@ -521,13 +521,16 @@ def _sc8r_pass(pa, analysis_json, work, cfg, report, T0, tag: str):
 
 def _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0, reason: str,
                   t_part: bool = False) -> dict:
-    """Essais tétraédriques, chacun en sous-processus isolé (gmsh peut planter) :
-    sources géométriques x combinaisons d'algorithmes, arrêt au premier qui passe."""
-    from .mesh.tet import TET_ALGOS, tet_sources
+    """Essais tétraédriques, chacun en sous-processus isolé (gmsh / Netgen peuvent planter) :
+    Netgen d'abord (géométrie sans lanières, puis STEP nettoyé), puis sources géométriques x
+    combinaisons d'algorithmes gmsh, arrêt au premier qui passe."""
+    from .mesh.tet import TET_ALGOS, tet_size, tet_sources
     report["variant_budget_frac"] = 1.0          # tout le budget restant pour le tétra
     if t_part and "min_shape_quality_t" in cfg["tet"]:
         cfg = Config(cfg.to_dict())
         cfg.data["tet"]["min_shape_quality"] = float(cfg["tet"]["min_shape_quality_t"])
+        if "flat_quality_t" in cfg["tet"]:
+            cfg.data["tet"]["flat_quality"] = float(cfg["tet"]["flat_quality_t"])
     t0 = time.time()                    # sert seulement à mesurer la durée de cette phase
     res, best = {}, None
     # sources supplémentaires issues du STEP d'entrée (avant le nettoyage OCP principal à
@@ -548,6 +551,28 @@ def _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0, reaso
         extra_steps.append(raw_step)
     n_src = len(tet_sources(pa, extra_steps))
 
+    # lanières absorbées (pour Netgen) + sommets des micro-géométries restantes : un tétra plat
+    # qui s'y appuie est imposé par la CAO (signalé, non bloquant)
+    tc = cfg["tet"]
+    strips_step, micro_pts = None, []
+    sw = float(cfg["healing"].get("occ_strip_max_width_mm", 0.0))
+    if sw > 0:
+        rs = run_isolated("stepmesher.occ.clean:absorb_strips_job",
+                          dict(src=str(pa.source), out_path=str(work / "tet_strips.step"),
+                               out_json=str(work / "tet_strips.json"), max_width=sw,
+                               tangent_deg=float(cfg["healing"].get("occ_strip_tangent_deg", 3.0)),
+                               micro_edge_mm=float(tc.get("micro_feature_mm", 1.0))),
+                          work / "tet_strips.json", timeout=180)
+        st = dict(rs.get("stats", {}))
+        micro_pts = st.pop("micro_vertices", []) or []
+        st["n_micro_vertices"] = len(micro_pts)
+        report["occ_strips"] = dict(status=rs.get("status"), messages=rs.get("messages", rs.get("reasons", [])),
+                                    stats=st)
+        for msg in report["occ_strips"]["messages"]:
+            log.info("tétra, nettoyage OCP : %s", msg)
+        if rs.get("exec_status") == "ok" and rs.get("status") == "cleaned":
+            strips_step = rs["path"]
+
     def _try(si, ai, mult=1.0):
         t_attempt, t_budget = _limits(cfg, report)
         left = t_budget - (time.time() - T0)
@@ -556,7 +581,7 @@ def _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0, reaso
         prefix = work / f"tet_{si}{ai}{'' if mult == 1.0 else f'_x{mult:g}'}"
         r = run_isolated("stepmesher.mesh.tet:run_tet_attempt",
                          dict(analysis_json=analysis_json, cfg_data=cfg.to_dict(), out_prefix=str(prefix),
-                              source=si, algo=ai, size_mult=mult, extra_steps=extra_steps),
+                              source=si, algo=ai, size_mult=mult, extra_steps=extra_steps, micro_pts=micro_pts),
                          prefix.with_suffix(".json"), timeout=min(t_attempt, left))
         r["_src"] = (si, ai)
         m = r.get("metrics", {})
@@ -574,22 +599,103 @@ def _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0, reaso
     def _better(r, b):
         return b is None or r.get("metrics", {}).get("score", -1e9) > b.get("metrics", {}).get("score", -1e9)
 
-    for si in range(n_src):
+    n_ng = [0]
+
+    def _try_netgen(src, label, mult=1.0):
+        t_attempt, t_budget = _limits(cfg, report)
+        left = t_budget - (time.time() - T0)
+        if left < 30:
+            return None
+        h = tet_size(pa, cfg) * float(tc.get("netgen_size_mult", 1.0)) * mult
+        hmin = max(h * tc["min_size_ratio"], cfg["mesh"]["min_size_mm"])
+        prefix = work / f"tet_ng{n_ng[0]}"
+        n_ng[0] += 1
+        r = run_isolated("stepmesher.mesh.tet_netgen:run_netgen_attempt",
+                         dict(step=str(src), out_prefix=str(prefix), h=h, hmin=hmin,
+                              volume_cad=float(pa.import_info["final"]["volume"]),
+                              min_q=float(tc["min_shape_quality"]), flat_q=float(tc.get("flat_quality", 0.0)),
+                              order=int(tc["order"]), grading=float(tc.get("netgen_grading", 0.3)),
+                              curvature_safety=float(tc.get("netgen_curvature_safety", 2.0)),
+                              refine_rounds=int(tc.get("netgen_refine_rounds", 3)), label=label,
+                              micro_pts=micro_pts),
+                         prefix.with_suffix(".json"), timeout=min(t_attempt, left))
+        r["_netgen"] = (src, label)
+        m = r.get("metrics", {})
+        report["attempts"].append(dict(index=len(report["attempts"]),
+                                       label=f"tet netgen {label}" + ("" if mult == 1.0 else f" x{mult:g}"),
+                                       status=r.get("status"), exec=r.get("exec_status"),
+                                       reasons=r.get("reasons", []), seconds=r.get("timings", {}).get("total"),
+                                       n_elements=m.get("n_elements"), flat_refinement=r.get("flat_refinement")))
+        log.info("essai tétra Netgen %s (h = %.2f mm) x%g -> %s %s", label, h, mult, r.get("status"),
+                 "; ".join(r.get("reasons", [])[:1]))
+        return r
+
+    if tc.get("netgen", False):
+        ng_sources = [(strips_step, "sans lanières")] if strips_step else []
+        ng_sources.append((str(pa.source), "STEP nettoyé"))
+        for src, label in ng_sources:
+            r = _try_netgen(src, label)
+            if r is None:
+                break
+            if r.get("mesh_file") and _better(r, best):
+                best = r
+            if best is not None and best.get("passed"):
+                break
+        # tétras plats résistant au raffinement local : un autre découpage de la peau suffit souvent
+        for mult in tc.get("netgen_retry_mults", []):
+            if best is None or best.get("passed") or "_netgen" not in best:
+                break
+            r = _try_netgen(*best["_netgen"], mult=float(mult))
+            if r is not None and r.get("mesh_file") and (r.get("passed") or _better(r, best)):
+                best = r
+
+    def _imposed(r):
+        m = r.get("metrics", {})
+        return (int((m.get("geometry_imposed") or {}).get("count", 0)), -(m.get("shape_quality") or {}).get("min", 0.0))
+
+    # tétras plats restants posés sur des micro-arêtes CAO : effondrement des arêtes < p mm puis Netgen
+    # (013, 015 : 1 -> 0 à 0,2-0,3 mm) ; Netgen échoue parfois sur la géométrie obtenue (009) -> on garde le meilleur
+    if best is not None and best.get("passed") and "_netgen" in best and _imposed(best)[0] > 0:
+        from .occ.clean import clean_step
+        for p in tc.get("netgen_micro_precisions", []):
+            try:
+                rc = clean_step(best["_netgen"][0], work / f"tet_micro{p:g}.step", precision=float(p),
+                                max_volume_change=cfg["healing"]["occ_wireframe_max_volume_change"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("tétra : effondrement des micro-arêtes %g mm en échec (%s)", p, type(e).__name__)
+                continue
+            if rc.status != "cleaned":
+                continue
+            r = _try_netgen(rc.path, f"micro-arêtes {p:g} mm")
+            if r is not None and r.get("passed") and _imposed(r) < _imposed(best):
+                best = r
+            if _imposed(best)[0] == 0:
+                break
+
+    ng_meshed = best is not None and "_netgen" in best
+    n_gmsh, gmsh_max = 0, int(tc.get("gmsh_after_netgen", 2)) if ng_meshed else 10 ** 6
+    for si in range(n_src if best is None or not best.get("passed") else 0):
         for ai in range(len(TET_ALGOS)):
+            if n_gmsh >= gmsh_max:
+                break
             r = _try(si, ai)
+            n_gmsh += 1
             if r is None:
                 break
             if r.get("mesh_file"):
                 if _better(r, best):
                     best = r
                 break           # maillage obtenu (bon ou non) : source géométrique suivante
-        if best is not None and best.get("passed"):
+        if (best is not None and best.get("passed")) or n_gmsh >= gmsh_max:
             break
     # au plus 2 réductions de taille, sur la meilleure source seulement
     for mult in list(cfg["tet"].get("retry_size_mults", []))[:2]:
         if best is None or best.get("passed"):
             break
-        r = _try(*best["_src"], mult=float(mult))
+        if "_netgen" in best:
+            r = _try_netgen(*best["_netgen"], mult=float(mult))
+        else:
+            r = _try(*best["_src"], mult=float(mult))
         if r is not None and r.get("mesh_file") and (r.get("passed") or _better(r, best)):
             best = r
     res = best or dict(status="error", reasons=["aucun maillage tétraédrique"], metrics={})
@@ -609,10 +715,16 @@ def _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0, reaso
     if not val["ok"] and ok:
         status = "INVALID_INP"
         log.error("validateur .inp : %s", val["errors"][:5])
-    report.update(status=status, recipe=dict(strategy="tet", order=cfg["tet"]["order"]),
-                  recipe_label=f"tet-{m.get('element_type')}", metrics=m, output=str(inp), validation=val,
+    mesher = m.get("mesher", "gmsh")
+    report.update(status=status, recipe=dict(strategy="tet", order=cfg["tet"]["order"], mesher=mesher),
+                  recipe_label=f"tet-{m.get('element_type')}" + (" netgen" if mesher == "netgen" else ""),
+                  metrics=m, output=str(inp), validation=val,
                   fallback_reason=reason, reasons=[] if ok else res.get("reasons", []))
-    log.info("résultat : %s, %s %s -> %s", status, m.get("n_elements"), m.get("element_type"), inp.name)
+    log.info("résultat : %s, %s %s (%s) -> %s", status, m.get("n_elements"), m.get("element_type"), mesher, inp.name)
+    gi = m.get("geometry_imposed") or {}
+    if gi.get("count"):
+        log.warning("%d tétra(s) plat(s) imposé(s) par des micro-géométries CAO (à nettoyer), vers %s",
+                    gi["count"], gi.get("centres", [])[:5])
     return _finish(report, out_dir, T0)
 
 
@@ -655,9 +767,11 @@ def summary_row(rep: dict) -> dict:
                 element_type=m.get("element_type") or ("SC8R" if m else None),
                 n_elements=m.get("n_elements"), sj_min=(m.get("scaled_jacobian") or {}).get("min"),
                 sj_p05=(m.get("scaled_jacobian") or {}).get("p05"),
+                tet_q_min=(m.get("shape_quality") or {}).get("min"),
                 soft_violation_pct=(m.get("soft_violations") or {}).get("pct"),
                 small_pct=(m.get("regularity") or {}).get("small_pct"),
                 jump_pct=(m.get("regularity") or {}).get("jump_pct"),
+                skin_irregular_pct=(m.get("regularity") or {}).get("irregular_pct"),
                 irregular_faces=(m.get("topology") or {}).get("n_faces"),
                 irregular_nodes=(m.get("topology") or {}).get("n_irregular"),
                 reprojection_max=(m.get("reprojection_error") or {}).get("max"),

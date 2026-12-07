@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 from .hexa import SolidShellMesh
 from .offset import OffsetResult
+from .tetcheck import mesh_pieces  # noqa: F401  (réexporté)
 
 # voisins de chaque coin, ordre donnant un jacobien positif pour un hexa valide
 HEX_CORNERS = [(0, 1, 3, 4), (1, 2, 0, 5), (2, 3, 1, 6), (3, 0, 2, 7),
@@ -81,23 +80,6 @@ def quad_metrics(X: np.ndarray, Q: np.ndarray):
     w2 = np.einsum("ij,ij->i", tri_n(P[1], P[2], P[3]), tri_n(P[1], P[3], P[0]))
     warp = np.degrees(np.arccos(np.clip(np.minimum(w1, w2), -1, 1)))
     return aspect, angs.min(1), angs.max(1), warp
-
-
-def mesh_pieces(n_nodes: int, *conns) -> int:
-    """Nombre de morceaux disjoints (éléments reliés par au moins un nœud commun)."""
-    conns = [np.asarray(c) for c in conns if len(c)]
-    if not conns:
-        return 0
-    rows = np.concatenate([np.repeat(np.arange(len(c)) + sum(len(d) for d in conns[:i]), c.shape[1])
-                           for i, c in enumerate(conns)])
-    cols = np.concatenate([c.ravel() for c in conns])
-    n_el = sum(len(c) for c in conns)
-    A = coo_matrix((np.ones(len(rows)), (rows, cols + n_el)), shape=(n_el + n_nodes,) * 2)
-    used = np.zeros(n_el + n_nodes, bool)
-    used[:n_el] = True
-    used[cols + n_el] = True
-    _, lab = connected_components(A, directed=False)
-    return int(len(np.unique(lab[used])))
 
 
 def mesh_cracks(X: np.ndarray, quads, tris=None, tol: float = 0.05, min_path: float = 1.0,
