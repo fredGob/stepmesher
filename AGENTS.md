@@ -25,6 +25,10 @@ C:\Users\SA516207\WORK\.venv\Scripts\Activate.ps1
 - Terminal PowerShell : artefacts d'encodage sur les accents (é→Ú, è→Þ, ×→Î) dans les
   sorties — cosmétique, ignorer.
 - `cadquery-ocp` (kernel OpenCASCADE, module `OCP`) est installé dans ce venv.
+- `netgen-mesher` (Netgen 6.2, mailleur tétra) est installé dans ce venv (20/10/2026).
+- La commande `stepmesher` du venv pointe sur CE dépôt depuis le 20/10/2026 (`pip install -e .`,
+  avant : copie `01_ASSY\4_upper\stepmesher`). Les STEP V5311419700000 sont dans `..\V5311419700000`.
+- `tests/test_llm.py` est obsolète (LLM retiré) et échoue : `pytest -m "not real" --ignore=tests/test_llm.py`.
 
 ## Commandes
 
@@ -86,6 +90,35 @@ repris par toute la suite. **Systématique** (voulu par Fred).
 4. Mettre à jour `CLAUDE.md` et la mémoire repo.
 
 ## Chantier en cours / prochain pas
+
+**20/10/2026 (poste Windows) — tétra par Netgen** (Fred : tétras gmsh « assez mauvais », peau
+irrégulière ; « les éléments plats ne doivent PAS exister »). Fait, validé par Fred :
+- `mesh/tet_netgen.py` : 1er essai tétra = Netgen (`[tet] netgen`, taille x`netgen_size_mult` = 1,25
+  -> même nombre d'éléments que gmsh à ~7 % près), sous-processus isolé SANS gmsh ni OCP (Netgen a
+  son propre OpenCASCADE) ; gmsh reste en secours. Sur les 10 ferrures de V5311419700000 : sauts de
+  taille de peau 3 % -> 1 %, « étoiles » 6 % -> 1,5 %, 2 à 3 fois plus rapide.
+- critère DUR `[tet] flat_quality = 0.1` (aucun tétra plus plat, gmsh comme Netgen, pièces en T
+  comprises), sauf tétra posé sur une micro-géométrie CAO (`tetcheck.imposed_tets` : arête < 10 %
+  hmin, ou sommet CAO d'une arête < `micro_feature_mm` / d'une face étroite) -> signalé dans le log
+  avec sa position. Tétra plat : `RestrictH` autour de lui + remaillage (3 fois), puis autres tailles
+  (`netgen_retry_mults`). Les passes d'optimisation Netgen n'y font rien ; NE PAS baisser `minh`.
+- `occ/clean.absorb_strips` (avant Netgen, `[healing] occ_strip_max_width_mm`) : faces-lanières (plat
+  de 0,46 mm le long d'un congé R4) fusionnées dans leur voisine tangente (face reconstruite sur la
+  surface de la voisine). Defeaturing / FixSmallFace / UnifySameDomain global : échec.
+- `mesh/tetcheck.py` (numpy seul) : qualité, régularité de peau, validité des C3D10 courbes.
+  `summary.csv` : `tet_q_min`, `jump_pct`, `skin_irregular_pct` ; `compare_runs.py` : « REGRESSION
+  qualité tétra ».
+- Reste : micro-arêtes CAO 0,09-0,5 mm et coins à micro-faces (3 congés) -> tétras plats « imposés »
+  (009, 011, 013, 015, 005) : nettoyage ciblé à faire (ShapeFix_Wireframe 0,5 mm : Netgen plante) ;
+  bug de la géométrie « préparée » en tétra (« 1D mesh not closed loop », 7/10 ferrures).
+- Suite (accord de Fred) : pièces en T ET familles en tétra direct -> `flat_quality_t = 0.09`
+  (echelle part_001 : 0,096 -> OK_TET 41 411 C3D10 Netgen, avant 59 700 gmsh à 0,027) ; secours gmsh
+  limité à `gmsh_after_netgen` = 2 essais si Netgen a maillé (part_001 : 900 -> 170 s) ; étape 4 :
+  tétras plats imposés -> arêtes < `netgen_micro_precisions` [0,3 ; 0,2] mm effondrées et Netgen relancé,
+  meilleur gardé (013, 015 : 1 -> 0 ; 011 : 3 -> 2). Restent 009 (coin à 3 micro-faces : sphère 0,13 mm,
+  cylindre 0,1 mm², plat 0,27 x 9 ; Netgen échoue après effondrement 0,3 ; Defeaturing sans effet
+  après absorption des lanières) et 011 (arête 0,5 mm, sphère 0,09 mm). **Limites acceptées par Fred**
+  (20/10/2026) ; il teste les C3D10 Netgen dans Abaqus : attendre son retour.
 
 **29/09/2026 après-midi (machine Linux)** : campagnes réelles dans `campagne/` (echelle 44 +
 upper 8) ; relaxation du contour, reprojection des nœuds lissés, génératrices des tranches de pli,

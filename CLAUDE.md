@@ -378,6 +378,11 @@ Trois causes, aucune propre à ces pièces :
   CAO intérieure), non signalé ; (f) upper 020/021 face 7 (85 étoiles) et 009 (17 % de petits)
   inchangés.
 
+**20/10/2026 (poste Windows) — tétra par Netgen** : voir AGENTS.md (« Chantier en cours »). Netgen
+(`mesh/tet_netgen.py`) en premier essai tétra, gmsh en secours ; critère dur `flat_quality = 0.1` ;
+absorption des faces-lanières (`occ/clean.absorb_strips`) ; contrôles tétra numpy (`mesh/tetcheck.py`) ;
+pièces en T / tétra direct : seuil plat 0,09 ; micro-arêtes < 0,3 mm effondrées si tétras plats imposés.
+
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),
    nombre d'éléments en travers ; taille min / taille voisine (gradient) par face ;
