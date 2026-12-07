@@ -19,7 +19,7 @@ stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
 stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
                                                    # (lu automatiquement par `stepmesher mesh`)
-pytest -m "not real"                               # 156 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
+pytest -m "not real"                               # 159 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -442,12 +442,29 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   renfort à 2 lâchers en BOUCLES FERMÉES 2,0 -> 2,5 -> 3,0 mm, rampes 1:20 + chute traversante
   2,0 -> 1,5) : Maj+clic = boucle entière (8 arêtes), 34 lignes imprimées sur la face moule
   (boucles fermées à l'intérieur d'une face : OK, 26 -> 32 faces, 3,4 s), 2 038 SC8R (1 592 sans
-  sélection), nœuds sur chaque ligne (68 à 92 par boucle), ~15 s. **Défaut visible** : les
-  BANDES entre deux lignes de lâcher successives (rampes de 10 mm, palier de 15 mm, anneaux à 2
-  contours) sont maillées en LIBRE -> quads tordus et étoiles dans les bandes et autour. Piste
-  (à valider par Fred) : rangées structurées dans ces bandes (découpe virtuelle de l'anneau en
-  faces à 4 côtés dans le modèle de peau, comptes harmonisés). Rendu :
-  scratchpad `compo/panneau_avant_apres.png` (non conservé).
+  sélection), nœuds sur chaque ligne (68 à 92 par boucle), ~15 s. Défaut alors : les BANDES entre
+  deux lignes de lâcher successives (rampes de 10 mm, palier de 15 mm, anneaux à 2 contours)
+  maillées en LIBRE -> quads tordus et étoiles. Fred : « un élément dans l'épaisseur, le reste
+  doit être régulier entre les deux rampes ».
+- **Coupe des bandes (faite, `[edges] band_cuts`, `occ/imprint._band_cuts`)** : après
+  l'impression, toute face à DEUX contours faits des seules lignes (gardées, projetées, déjà
+  présentes) et de largeur ~constante (max/min <= `band_max_width_ratio` = 2,5) est coupée en deux
+  de part en part dans le STEP (2 segments ligne extérieure -> point le plus proche de
+  l'intérieure, aux bouts du grand axe ; bandes emboîtées de l'extérieur vers l'intérieur, chaque
+  coupe repartant du bout de la précédente : colonnes alignées) ; contrôle `_checked_split`
+  (solides, validité, aires). Chaque demi-anneau = face à 4 coins -> lanière transfinie
+  (planification existante). Panneau : 32 -> 36 faces (3 bandes moule + palier du dessus), 6
+  faces attendues régulières au lieu de 0, petits éléments 1,3 -> 0,6 %, 1 992 -> 1 782 SC8R.
+  **Lignes à coins vifs (cadre rectangulaire) : PAS de coupe** — essai : le maillage libre y fait
+  déjà des rangées avec onglets aux coins (0 % petits, 0 étoile) ; coupé en onglet ou en deux, il
+  devient irrégulier (1,4 % petits, 24 étoiles). Tests `test_band_cuts_*` (3).
+  **Limite connue** : colonnes un peu penchées près des arcs quand les rayons des boucles
+  diffèrent beaucoup (R40 -> R5 : arcs de longueurs x3) — le transfini relie le k-ième nœud de
+  chaque bord. Essai (abandonné) : mêmes comptes courbe à courbe sur les bords en regard
+  (« jumelage ») -> rampe extérieure radiale, mais l'enchaînement des bandes impose le même
+  nombre de segments à tous les arcs (R40 ... R5 : 1-2 mm au coin intérieur) ou reporte tout le
+  décalage sur une bande (rampe intérieure dégradée, quad à 0,09). `align_columns` n'y fait rien :
+  les sommets de raccord arc/droite sont des ancrages fixes.
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

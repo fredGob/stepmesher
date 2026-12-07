@@ -365,7 +365,9 @@ def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path
         r = run_isolated("stepmesher.occ.imprint:imprint_job",
                          dict(src=str(step), out_path=str(work / "imprinted.step"), out_json=str(work / "imprint.json"),
                               selection=str(sp), tol=float(e.get("match_tol_mm", 0.05)),
-                              coincident_tol=float(e.get("coincident_tol_mm", 0.3))),
+                              coincident_tol=float(e.get("coincident_tol_mm", 0.3)),
+                              band_cuts=bool(e.get("band_cuts", True)),
+                              band_max_width_ratio=float(e.get("band_max_width_ratio", 2.5))),
                          work / "imprint.json", timeout=float(e.get("imprint_timeout_s", 600.0)))
         info.update(imprint=r.get("status"), imprint_messages=r.get("messages", r.get("reasons", [])),
                     imprint_stats=r.get("stats", {}), imprint_s=round(time.time() - t0, 1))

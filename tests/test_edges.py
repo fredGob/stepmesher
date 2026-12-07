@@ -226,7 +226,9 @@ def _on_loop(X, a, b, r, tol=1e-3):
 def test_composite_panel_closed_ply_drop_loops(tmp_path):
     """Panneau composite plan à lâchers de plis : classé plaque (SC8R, configuration par défaut,
     pas de tétra direct) ; chaque boucle de lâcher choisie d'un Maj+clic est imprimée sur la face
-    moule (boucle FERMÉE à l'intérieur d'une face) et porte une rangée de nœuds."""
+    moule (boucle FERMÉE à l'intérieur d'une face) et porte une rangée de nœuds ; les 4 bandes
+    entre deux lignes successives (rampes, palier) sont coupées en deux pour être maillées en
+    rangées régulières (`[edges] band_cuts`)."""
     pytest.importorskip("OCP")
     from stepmesher.config import load_config
     from stepmesher.pick.scene import build_scene, tangent_chain
@@ -244,6 +246,11 @@ def test_composite_panel_closed_ply_drop_loops(tmp_path):
     assert rep["analysis"]["family"] == "peau", rep["analysis"].get("family_reason")
     assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
     assert rep["edges"]["imprint"] == "imprinted"
+    assert rep["edges"]["imprint_stats"]["bands_cut"] == 4, rep["edges"]["imprint_stats"]
+    # 3 bandes de la face moule coupées en deux = 6 faces à 4 coins maillées en rangées (sans
+    # coupe : anneaux, 0 face attendue régulière, 1,3 % de petits éléments)
+    assert rep["metrics"]["topology"]["n_expected_faces"] >= 6, rep["metrics"]["topology"]
+    assert rep["metrics"]["regularity"]["small_pct"] < 1.0, rep["metrics"]["regularity"]
     X = _inp_nodes(Path(rep["output"]))
     bot = X[np.abs(X[:, 2]) < 1e-3]
     for a, b, r, _ in PANEL_LOOPS:
@@ -308,3 +315,75 @@ def test_pick_app_offscreen(plate, tmp_path):
     sel = EdgeSelection.load(d["file"])
     assert len(sel.by_action("keep")) == 2 and sel.records[0].chain >= 0
     assert (tmp_path / "snap.png").stat().st_size > 1000
+
+
+# ----------------------------------------------------------------------------- bandes entre lignes
+
+def _ring(outer, inner):
+    """Face plane à un trou (OCP) ; outer, inner = ("cercle", cx, cy, r) ou ("rect", x0, y0, x1, y1)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, \
+        BRepBuilderAPI_MakeWire
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    def wire(d):
+        if d[0] == "cercle":
+            _, cx, cy, r = d
+            e = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(cx, cy, 0), gp_Dir(0, 0, 1)), r)).Edge()
+            return BRepBuilderAPI_MakeWire(e).Wire()
+        _, x0, y0, x1, y1 = d
+        return BRepBuilderAPI_MakePolygon(gp_Pnt(x0, y0, 0), gp_Pnt(x1, y0, 0), gp_Pnt(x1, y1, 0),
+                                          gp_Pnt(x0, y1, 0), True).Wire()
+
+    mf = BRepBuilderAPI_MakeFace(wire(outer))
+    w_ = getattr(TopoDS, "Wire_s", None) or TopoDS.Wire
+    mf.Add(w_(wire(inner).Reversed()))
+    return mf.Face()
+
+
+def _ring_poly(d):
+    if d[0] == "cercle":
+        _, cx, cy, r = d
+        t = np.linspace(0, 2 * np.pi, 721)
+        return np.c_[cx + r * np.cos(t), cy + r * np.sin(t), np.zeros_like(t)]
+    _, x0, y0, x1, y1 = d
+    return np.array([[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [x0, y0, 0]], float)
+
+
+def test_band_cuts_rounded_band_cut_in_two():
+    """Bande fermée entre deux lignes arrondies (anneau de 15 mm) : coupée en deux, chaque coupe
+    au plus court d'une ligne à l'autre (radiale)."""
+    pytest.importorskip("OCP")
+    from stepmesher.occ.imprint import _band_cuts
+    out, inn = ("cercle", 0, 0, 50.0), ("cercle", 0, 0, 35.0)
+    cuts, n, msgs = _band_cuts(_ring(out, inn), [_ring_poly(out), _ring_poly(inn)], tol=0.05)
+    assert n == 1 and len(cuts) == 2, msgs
+    for _, P, _ in cuts:
+        a, b = P[0], P[-1]
+        assert abs(np.linalg.norm(a[:2]) - 50.0) < 1e-3 and abs(np.linalg.norm(b[:2]) - 35.0) < 1e-3
+        assert abs(np.linalg.norm(b - a) - 15.0) < 1e-3
+    # une seule des deux lignes choisie : la face n'est pas une bande entre lignes
+    cuts, n, _ = _band_cuts(_ring(out, inn), [_ring_poly(out)], tol=0.05)
+    assert n == 0 and not cuts
+
+
+def test_band_cuts_sharp_cornered_band_left_free():
+    """Cadre à coins vifs entre deux lignes : laissé au maillage libre (rangées et onglets déjà
+    réguliers ; coupé, il devient irrégulier)."""
+    pytest.importorskip("OCP")
+    from stepmesher.occ.imprint import _band_cuts
+    out, inn = ("rect", 0, 0, 100, 60), ("rect", 20, 15, 80, 45)
+    cuts, n, msgs = _band_cuts(_ring(out, inn), [_ring_poly(out), _ring_poly(inn)], tol=0.05)
+    assert n == 0 and not cuts
+    assert any("coins vifs" in m for m in msgs), msgs
+
+
+def test_band_cuts_variable_width_band_left_free():
+    """Anneau de largeur 5 à 35 mm (trou décentré) : pas de rangées régulières possibles, laissé
+    en maillage libre avec un message."""
+    pytest.importorskip("OCP")
+    from stepmesher.occ.imprint import _band_cuts
+    out, inn = ("cercle", 0, 0, 50.0), ("cercle", 15, 0, 30.0)
+    cuts, n, msgs = _band_cuts(_ring(out, inn), [_ring_poly(out), _ring_poly(inn)], tol=0.05)
+    assert n == 0 and not cuts
+    assert any("largeur trop variable" in m for m in msgs), msgs

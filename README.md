@@ -114,7 +114,10 @@ indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automat
   peau d'en face (face moule) et imprimée dans le STEP (découpe OCP, solide contrôlé : validité,
   aires inchangées) ; le maillage porte alors une rangée de nœuds sur la ligne, des deux côtés.
   Les lignes gardées ne sont jamais fusionnées par la topologie virtuelle ni déplacées par la
-  relaxation du contour ;
+  relaxation du contour. Une **bande fermée entre deux lignes arrondies** (rampe ou palier entre
+  deux boucles de lâcher) est coupée en deux, de part en part, pour être maillée en **rangées
+  régulières** (`[edges] band_cuts`) ; une bande à coins vifs (cadre) ou de largeur trop
+  variable reste en maillage libre (déjà en rangées pour un cadre) ;
 - **arête à supprimer** : retirée du seul modèle de maillage de la peau de référence — arête du
   contour : son sommet n'impose plus de nœud (sauf vrai coin > 30°) ; arête intérieure entre
   deux faces tangentes de même surface (écart < 0,05 mm) : les deux faces sont réunies. Refus

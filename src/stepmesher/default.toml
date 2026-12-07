@@ -71,6 +71,10 @@ imprint = true                  # arête gardée sur une peau : projetée et imp
 match_tol_mm = 0.05             # écart max entre une arête enregistrée et la courbe du modèle
 coincident_tol_mm = 0.3         # projection déjà présente sur la peau d'en face (ligne visible des deux côtés)
 imprint_timeout_s = 600.0       # délai de la projection / découpe (sous-processus)
+band_cuts = true                # bande FERMÉE entre deux lignes gardées ARRONDIES (anneau) coupée en deux de
+                                # part en part (coupes alignées d'une ligne à l'autre) : maillée en rangées
+                                # régulières ; bande à coins vifs (cadre) laissée au maillage libre
+band_max_width_ratio = 2.5      # ... si sa largeur est à peu près constante (max / min <= ce rapport)
 lines_file = ""                 # INTERNE (rempli par le traitement) : lignes gardées / supprimées + projections
 
 [analysis]
