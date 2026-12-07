@@ -19,7 +19,7 @@ stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
 stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
                                                    # (lu automatiquement par `stepmesher mesh`)
-pytest -m "not real"                               # 154 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
+pytest -m "not real"                               # 156 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -429,10 +429,25 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   `tests/test_seams.py` alors que le code des coutures est là ; `tet_netgen.py` / `tetcheck.py`
   (20/10, Windows) présents ; `.gitignore` ajouté (`__pycache__`). Suite synthétique :
   153 passés, 1 sauté.
-- **Questions ouvertes à Fred** : petite pièce composite classée `fitting` -> tétra direct
-  (`[family] tet_direct`), SC8R jamais tenté : ne pas dévier si un `.keep.json` existe / pièce à
-  épaisseur variable ? ; suppression d'arête entre faces de surfaces différentes (reconstruire
-  une surface commune ?) ; sa propre pièce composite pour valider.
+- **Réponses de Fred (07/12)** : (1) ferrure = tétra ; **« du moment où ce n'est pas catégorisé
+  plaque plane, on part en tétra, sinon SC8R »** ; (2) suppression entre surfaces différentes :
+  question non comprise, comportement actuel gardé (refus motivé) ; (3) **sa pièce composite est
+  CONFIDENTIELLE : jamais disponible, « faire avec ce qu'on a »** (pièces de synthèse + campagnes).
+- **Famille corrigée** (`analyze/family.py`) : une plaque plane à épaisseur variable (composite à
+  lâchers de plis, < 1,5 m) tombait dans la règle « usinée » -> `clip_autre`/`fitting` -> TÉTRA
+  direct, SC8R jamais tenté. Désormais « plaque plane » (sans pli, hauteur OBB <= 5 t) testée
+  AVANT « usinée » -> `peau` (SC8R). 0 changement sur les 44 pièces echelle (ferrures usinées :
+  H >= 9 t). Limite : panneau composite COURBE (flèche > 5 t) -> toujours `clip_autre` -> tétra.
+- **Panneau composite de synthèse** (`tests/test_edges.py::_write_composite_panel`, 500 x 300,
+  renfort à 2 lâchers en BOUCLES FERMÉES 2,0 -> 2,5 -> 3,0 mm, rampes 1:20 + chute traversante
+  2,0 -> 1,5) : Maj+clic = boucle entière (8 arêtes), 34 lignes imprimées sur la face moule
+  (boucles fermées à l'intérieur d'une face : OK, 26 -> 32 faces, 3,4 s), 2 038 SC8R (1 592 sans
+  sélection), nœuds sur chaque ligne (68 à 92 par boucle), ~15 s. **Défaut visible** : les
+  BANDES entre deux lignes de lâcher successives (rampes de 10 mm, palier de 15 mm, anneaux à 2
+  contours) sont maillées en LIBRE -> quads tordus et étoiles dans les bandes et autour. Piste
+  (à valider par Fred) : rangées structurées dans ces bandes (découpe virtuelle de l'anneau en
+  faces à 4 côtés dans le modèle de peau, comptes harmonisés). Rendu :
+  scratchpad `compo/panneau_avant_apres.png` (non conservé).
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

@@ -176,6 +176,80 @@ def test_mesh_removed_inner_line(plate, tmp_path, cfg):
     assert "réunies" in msgs, msgs
 
 
+# panneau composite : renfort central à 2 lâchers en BOUCLES FERMÉES (rampes 1:20, palier) +
+# chute traversante ; face moule plane d'un seul tenant
+PANEL_C = (250.0, 150.0)
+PANEL_LOOPS = [(130.0, 80.0, 40.0, 2.0), (120.0, 70.0, 30.0, 2.5), (105.0, 55.0, 15.0, 2.5), (95.0, 45.0, 5.0, 3.0)]
+
+
+def _write_composite_panel(path: Path) -> Path:
+    gmsh.initialize(interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("panneau")
+        occ = gmsh.model.occ
+        cx, cy = PANEL_C
+
+        def rrect(a, b, r, z):
+            P = lambda x, y: occ.addPoint(cx + x, cy + y, z)  # noqa: E731
+            c = [P(sx * (a - r), sy * (b - r)) for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+            p = [P(a, -(b - r)), P(a, b - r), P(a - r, b), P(-(a - r), b), P(-a, b - r), P(-a, -(b - r)),
+                 P(-(a - r), -b), P(a - r, -b)]
+            cs = []
+            for k in range(4):
+                cs.append(occ.addLine(p[2 * k], p[2 * k + 1]))
+                cs.append(occ.addCircleArc(p[2 * k + 1], c[k], p[(2 * k + 2) % 8]))
+            return occ.addWire(cs)
+        prof = [(0, 0), (500, 0), (500, 1.5), (410, 1.5), (400, 2.0), (0, 2.0)]
+        pts = [occ.addPoint(x, 0, z) for x, z in prof]
+        s_ = occ.addPlaneSurface([occ.addCurveLoop([occ.addLine(pts[i], pts[(i + 1) % 6]) for i in range(6)])])
+        base = [d for d in occ.extrude([(2, s_)], 0, 300, 0) if d[0] == 3]
+        L = PANEL_LOOPS
+        parts = (occ.addThruSections([rrect(*L[0]), rrect(*L[1])], makeSolid=True, makeRuled=True)
+                 + occ.addThruSections([rrect(*L[2]), rrect(*L[3])], makeSolid=True, makeRuled=True)
+                 + occ.addThruSections([rrect(*L[1][:3], 2.0), rrect(*L[1])], makeSolid=True, makeRuled=True))
+        occ.fuse(base, [d for d in parts if d[0] == 3])
+        occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+def _on_loop(X, a, b, r, tol=1e-3):
+    dx = np.abs(X[:, 0] - PANEL_C[0]) - (a - r)
+    dy = np.abs(X[:, 1] - PANEL_C[1]) - (b - r)
+    d = np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0) - r
+    return np.abs(d) < tol
+
+
+def test_composite_panel_closed_ply_drop_loops(tmp_path):
+    """Panneau composite plan à lâchers de plis : classé plaque (SC8R, configuration par défaut,
+    pas de tétra direct) ; chaque boucle de lâcher choisie d'un Maj+clic est imprimée sur la face
+    moule (boucle FERMÉE à l'intérieur d'une face) et porte une rangée de nœuds."""
+    pytest.importorskip("OCP")
+    from stepmesher.config import load_config
+    from stepmesher.pick.scene import build_scene, tangent_chain
+    from stepmesher.process import process_part
+    step = _write_composite_panel(tmp_path / "panneau.step")
+    sc = build_scene(step)
+    recs = []
+    for k, (a, b, r, z) in enumerate(PANEL_LOOPS):
+        seed = next(c for c, X in sc.curves.items() if _on_loop(X, a, b, r).all() and np.allclose(X[:, 2], z, atol=1e-4))
+        loop = tangent_chain(sc, seed)                       # Maj+clic : la boucle entière
+        assert len(loop) == 8
+        recs += [EdgeRecord("keep", sc.curves[c].tolist(), sc.curve_len[c], chain=k) for c in loop]
+    EdgeSelection(step=step.name, records=recs).save(sidecar_path(step))
+    rep = process_part(step, tmp_path / "out", load_config())
+    assert rep["analysis"]["family"] == "peau", rep["analysis"].get("family_reason")
+    assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
+    assert rep["edges"]["imprint"] == "imprinted"
+    X = _inp_nodes(Path(rep["output"]))
+    bot = X[np.abs(X[:, 2]) < 1e-3]
+    for a, b, r, _ in PANEL_LOOPS:
+        assert _on_loop(bot, a, b, r).sum() >= 40, (a, b, r)
+
+
 def _inp_nodes(path: Path) -> np.ndarray:
     X, on = [], False
     for line in path.read_text().splitlines():

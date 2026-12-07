@@ -61,3 +61,14 @@ def test_family_matches_fred(part, dims, t, kind, bends, expected):
 
 def test_flat_sheet_is_skin():
     assert classify_family((400, 300, 4), 2.0, "constant", [], load_config()["family"])[0] == "peau"
+
+
+def test_plaque_composite_a_lachers_de_plis_en_sc8r():
+    """Plaque plane à épaisseur variable (lâchers de plis 2,0 -> 3,0 mm, 500 x 300) : « peau »
+    (SC8R), pas une pièce usinée envoyée en tétra direct (règle de Fred : plaque plane -> SC8R)."""
+    c = load_config()["family"]
+    fam, why = classify_family((500, 300, 3.0), 2.0, "variable", [], c)
+    assert fam == "peau" and fam not in c["tet_direct"], why
+    # avec un pli ou une hauteur de ferrure (nervure), toujours usinée -> tétra
+    assert classify_family((180, 117, 34), 3.5, "variable", [], c)[0] == "fitting"
+    assert classify_family((500, 300, 3.0), 2.0, "variable", [90], c)[0] == "clip_autre"

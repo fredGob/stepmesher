@@ -8,7 +8,9 @@
 # `tet_direct` : familles maillées directement en tétra. Règles dans l'ordre, calées sur 44 pièces :
 tet_direct = ["fitting", "clip_autre"]  # pièces usinées : jamais de SC8R (décision de Fred)
 frame_min_length_mm = 1500.0    # 1) longueur OBB >= : frame (010, 036)
-fitting_max_length_mm = 400.0   # 2) usinée (épaisseur variable) : fitting si longueur <, sinon clip_autre
+fitting_max_length_mm = 400.0   # 2) usinée (épaisseur variable) : fitting si longueur <, sinon clip_autre ;
+                                #    SAUF plaque plane (sans pli, hauteur <= peau_max_height_t x t) :
+                                #    composite à lâchers de plis -> peau (SC8R), règle de Fred (déc. 2026)
 peau_max_height_t = 5.0         # 3) sans pli et hauteur OBB <= k x épaisseur : peau
 intercostale_min_length_mm = 450.0  # 4) longueur >= et >= 2 plis : intercostale ; sinon clip
 min_bend_deg = 30.0             # plis comptés à partir de cet angle
