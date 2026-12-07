@@ -36,6 +36,8 @@ def load_run(d: Path) -> dict[str, dict]:
                               small=(m.get("regularity") or {}).get("small_pct"),
                               jump=(m.get("regularity") or {}).get("jump_pct"),
                               reg=(m.get("regularity") or {}).get("penalty"),
+                              irr=(m.get("regularity") or {}).get("irregular_pct"),
+                              qmin=(m.get("shape_quality") or {}).get("min"),
                               topo=(m.get("topology") or {}).get("n_irregular"),
                               topo_faces=(m.get("topology") or {}).get("n_faces"),
                               kind=(r.get("analysis") or {}).get("kind"),
@@ -64,6 +66,8 @@ def compare(base: dict, new: dict, tol_el: float = 0.10, tol_reg: float = 5.0, t
                 flags.append(f"n_el {n['n_el'] / b['n_el'] - 1:+.0%}")
             if rn == rb and b["sj"] is not None and n["sj"] is not None and n["sj"] < b["sj"] - 0.02:
                 flags.append("REGRESSION jacobien")
+            if rn == rb and b.get("qmin") is not None and n.get("qmin") is not None and n["qmin"] < b["qmin"] - 0.02:
+                flags.append(f"REGRESSION qualité tétra {b['qmin']:.3f}->{n['qmin']:.3f}")
             if rn == rb and (n["soft"] or 0) > (b["soft"] or 0) + 0.1:
                 flags.append("REGRESSION hors cibles")
             if rn == rb and b.get("reg") is not None and n.get("reg") is not None:
@@ -85,7 +89,12 @@ def compare(base: dict, new: dict, tol_el: float = 0.10, tol_reg: float = 5.0, t
 def _fmt(r):
     if r is None:
         return "-"
-    reg = "" if r.get("reg") is None else f" p{r['small']:4.1f}/s{r['jump']:4.1f}"
+    if r.get("reg") is None:
+        reg = ""
+    elif r.get("small") is None:        # tétra : sauts de taille / étoiles sur la peau, qualité min
+        reg = f" s{r['jump'] or 0:4.1f}/e{r.get('irr') or 0:4.1f} q{r.get('qmin') or 0:.2f}"
+    else:
+        reg = f" p{r['small']:4.1f}/s{r['jump']:4.1f}"
     topo = "" if r.get("topo") is None else f" i{r['topo']:>4}"
     return f"{r['status'] or '?':14s} {r['el_type'] or '-':6s} {r['n_el'] or 0:>7}{reg}{topo}"
 
