@@ -198,3 +198,23 @@ def test_vendor_route_redirects_to_cdn_without_local_copy():
     c = create_app(Session(None), None).test_client()
     r = c.get("/vendor/vtk.js")
     assert r.status_code == 302 and r.headers["Location"] == VTKJS_URL
+
+
+def test_web_mesh_with_relative_path(step, monkeypatch):
+    """Pièce ouverte par un chemin RELATIF (`stepmesher pick cas_test\\piece.stp`) : le maillage
+    (lancé depuis le dossier de la pièce) trouve le STEP (avant : « aucun fichier STEP »)."""
+    from stepmesher.web.server import create_app
+    monkeypatch.chdir(step.parent.parent)
+    rel = Path(step.parent.name) / step.name
+    s = _session(rel)
+    assert s.step.is_absolute() and s.step == step.resolve()
+    c = create_app(s, None).test_client()
+    assert c.post("/api/mesh", json=dict(elements="sc8r")).status_code == 200
+    assert Path(s.job.args[4]).is_absolute() and Path(s.job.args[6]).is_absolute()
+    t0 = time.time()
+    while s.job.running and time.time() - t0 < 600:
+        time.sleep(0.5)
+    log = "\n".join(s.job.lines)
+    assert "aucun fichier STEP" not in log and "introuvable" not in log, log[-2000:]
+    assert s.job.code == 0, log[-2000:]
+    assert c.get("/api/result").get_json()["status"] in ("OK", "OK_APPROX")

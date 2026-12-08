@@ -22,7 +22,7 @@ stepmesher pick piece.stp                           # application dans le naviga
                                                    # (lu automatiquement par `stepmesher mesh`), « Mailler » + résultat ;
                                                    # `pick` seul = choix du fichier dans la page ; `--simple` = fenêtre VTK
 stepmesher mesh piece.stp -o out --elements sc8r    # type d'éléments imposé (auto par défaut)
-pytest -m "not real"                               # 173 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
+pytest -m "not real"                               # 174 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
                                                    # test navigateur si Playwright Node présent)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
@@ -563,6 +563,12 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   fe_solver élargie (dossier du venv, dossiers parents du dossier courant, `~`, `~/WORK`). Tests
   `test_vtkjs_is_shipped`, `test_ensure_vtkjs_survives_blocked_network`,
   `test_vendor_route_redirects_to_cdn_without_local_copy`.
+- **08/12 soir — Fred : « Mailler » -> « aucun fichier STEP » alors que la pièce est ouverte** : pièce
+  ouverte par un chemin RELATIF (`stepmesher pick cas_test\piece.stp`) ; `MeshJob` lance `mesh`
+  avec `cwd` = dossier de la pièce et le MÊME chemin relatif -> `cas_test\cas_test\piece.stp`
+  introuvable. Corrigé : `Session.open` rend le chemin absolu (guillemets de « Copier en tant que
+  chemin » retirés), `MeshJob` / config / keep_path absolus. Test `test_web_mesh_with_relative_path`
+  (reproduit l'erreur avec l'ancien code). Leçon : tester la CLI avec des chemins relatifs.
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

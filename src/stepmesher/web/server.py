@@ -200,9 +200,9 @@ class Session:
 
     def __init__(self, step: Path | None, keep_path: Path | None = None, config: str | None = None,
                  size: float | None = None):
-        self.config = config
+        self.config = str(Path(config).resolve()) if config else None
         self.size = size
-        self.keep_override = keep_path
+        self.keep_override = Path(keep_path).resolve() if keep_path else None
         self.lock = threading.RLock()
         self.step: Path | None = None
         self.scene = None
@@ -223,7 +223,9 @@ class Session:
         return self.keep_override if self.keep_override else sidecar_path(self.step)
 
     def open(self, step: Path, wait: bool = False):
-        step = Path(step)
+        # chemin ABSOLU : le maillage est lancé depuis le dossier de la pièce (cwd), un chemin
+        # relatif (`stepmesher pick cas_test\\piece.stp`) y serait cherché deux fois
+        step = Path(str(step).strip().strip('"')).expanduser().resolve()
         with self.lock:
             if self.loading:
                 raise RuntimeError("une pièce est déjà en cours de lecture")
@@ -402,6 +404,8 @@ class MeshJob:
     """`stepmesher mesh` dans un processus séparé, sortie lue au fil de l'eau."""
 
     def __init__(self, step: Path, out_dir: Path, elements: str, config: str | None):
+        step, out_dir = Path(step).resolve(), Path(out_dir).resolve()   # lancé avec cwd = dossier de la pièce
+        config = str(Path(config).resolve()) if config else None
         self.step, self.out_dir = step, out_dir
         self.elements = elements if elements in ("auto", "sc8r", "tet") else "sc8r"
         self.lines: list[str] = []
@@ -421,6 +425,7 @@ class MeshJob:
                 q.unlink()
             except OSError:
                 pass
+        self.args = args
         self.lines.append(f"--- maillage de {step.name} ({self.elements.upper()}) -> {out_dir}")
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                      cwd=str(step.parent))
