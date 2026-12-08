@@ -42,7 +42,7 @@ C:\Users\SA516207\WORK\.venv\Scripts\Activate.ps1
 pip install -e .                 # base
 pip install -e .[clean]          # + kernel OCP (cadquery-ocp) : nettoyage géométrique du STEP
 pip install -e .[test]           # + pytest
-stepmesher pick "chemin\piece.stp"                # navigateur : arêtes, faces régulières, « Mailler », résultat
+stepmesher pick "chemin\piece.stp"                # navigateur : face source, arêtes, faces régulières, « Mailler »
 stepmesher mesh piece.stp -o out --elements sc8r  # imposer SC8R (auto / sc8r / tet)
 
 stepmesher mesh <dossier|fichiers.stp> -o out/    # lot ; summary.csv + par pièce .inp/.vtu/.json/.log

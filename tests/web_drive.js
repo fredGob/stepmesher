@@ -12,7 +12,22 @@ const { chromium } = require('playwright');
     await p.goto(url);
     await p.waitForFunction(() => window.SM && window.SM.S.scene, null, { timeout: 120000 });
     await p.waitForTimeout(300);
-    // une arête visible : son milieu à l'écran pointe bien sur elle
+    // face source (étape ouverte au chargement) : vue de dessous, clic au centre = face du dessous
+    await p.click('[data-view="bottom"]');
+    await p.waitForTimeout(200);
+    const center = await p.evaluate(() => {
+        const r = document.getElementById('view').getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    await p.mouse.move(center[0], center[1]);
+    await p.waitForTimeout(100);
+    await p.mouse.click(center[0], center[1]);
+    await p.waitForTimeout(200);
+    const source = await p.evaluate(() => window.SM.S.source);
+    // arêtes : une arête visible (son milieu à l'écran pointe bien sur elle)
+    await p.click('.station[data-step="edges"] button');
+    await p.click('[data-view="iso"]');
+    await p.waitForTimeout(200);
     let edge = null;
     for (const c of await p.evaluate(() => Scene.curves())) {
         const xy = await p.evaluate(c => Scene.curveScreen(c), c);
@@ -51,9 +66,9 @@ const { chromium } = require('playwright');
     const result = await p.evaluate(() => {
         const r = window.SM.S.result;
         return { status: r.status, n: r.n_elements, structured: r.user_regular.structured,
-                 mesh_tri: r.mesh ? r.mesh.n_tri : 0 };
+                 mesh_tri: r.mesh ? r.mesh.n_tri : 0, reference: r.reference };
     });
     const display = await p.evaluate(() => Scene.display());
     await b.close();
-    console.log(JSON.stringify({ errors, edges, faces, target: target.f, result, display }));
+    console.log(JSON.stringify({ errors, source, edges, faces, target: target.f, result, display }));
 })().catch(e => { console.error(e); process.exit(1); });

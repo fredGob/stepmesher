@@ -16,6 +16,7 @@ root.Scene = Scene;
 
 const COL = {
     face: [206, 210, 216], regular: [128, 166, 230], hoverFace: [238, 206, 132], hoverRegular: [96, 136, 214],
+    source: [74, 168, 160], hoverSource: [52, 140, 132],
     keep: [0x66 / 255, 0x84 / 255, 0x3a / 255], remove: [0xc0 / 255, 0x39 / 255, 0x2b / 255],
     hover: [0xe2 / 255, 0xa0 / 255, 0x1a / 255], mesh: [176, 202, 232], warn: [222, 64, 52],
 };
@@ -36,6 +37,7 @@ let display = 'geometry';           // 'geometry' | 'mesh'
 let seeThrough = false;
 let selEdges = new Map();           // courbe -> 'keep' | 'remove'
 let selFaces = new Set();
+let sourceFace = null;              // face du cote source (peau de reference)
 let hover = null;                   // { kind, curve, face }
 let hasMesh = false;
 
@@ -210,7 +212,7 @@ Scene.setPart = function setPart(g) {
              curveLen: g.curveLen, axes: g.axes,
              diag: Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]) };
     hover = null;
-    selEdges = new Map(); selFaces = new Set();
+    selEdges = new Map(); selFaces = new Set(); sourceFace = null;
     Scene.clearMesh();
     display = 'geometry';
     applyDisplay();
@@ -288,19 +290,22 @@ function refreshFaces() {
     const hf = hover && hover.kind === 'face' ? hover.face : null;
     for (let t = 0; t < part.nT; t++) {
         const f = part.triFace[t];
-        const reg = selFaces.has(f);
-        const rgb = f === hf ? (reg ? COL.hoverRegular : COL.hoverFace) : reg ? COL.regular : COL.face;
+        const reg = selFaces.has(f), src = f === sourceFace;
+        const rgb = f === hf ? (src ? COL.hoverSource : reg ? COL.hoverRegular : COL.hoverFace)
+            : src ? COL.source : reg ? COL.regular : COL.face;
         c[3 * t] = rgb[0]; c[3 * t + 1] = rgb[1]; c[3 * t + 2] = rgb[2];
     }
     colors.modified();
     partL.pd.modified();
 }
 
-Scene.setSelection = function setSelection(edges, faces) {
+Scene.setSelection = function setSelection(edges, faces, source) {
     selEdges = new Map(edges);
     const fs = new Set(faces);
-    const facesChanged = fs.size !== selFaces.size || [...fs].some(f => !selFaces.has(f));
+    const src = source == null ? null : source;
+    const facesChanged = fs.size !== selFaces.size || [...fs].some(f => !selFaces.has(f)) || src !== sourceFace;
     selFaces = fs;
+    sourceFace = src;
     refreshTubes();
     if (facesChanged) refreshFaces();
     Scene.render();

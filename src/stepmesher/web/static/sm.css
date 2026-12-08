@@ -6,6 +6,7 @@
     --regular: #2b6cd4;
     --mesh: #e2561a;
     --hover: #e2a01a;
+    --source: #12817c;
 }
 
 /* outils sous le nom (repris de fe_solver) */
@@ -49,6 +50,8 @@
 .counts .keep dd { color: var(--keep); }
 .counts .remove dd { color: var(--remove); }
 .counts .regular dd { color: var(--regular); }
+.counts .source dd { color: var(--source); }
+.counts.one { grid-template-columns: minmax(0, 1fr); }
 
 kbd {
     font: 500 12px/1 var(--font-cond); padding: 2px 5px; border-radius: 4px;

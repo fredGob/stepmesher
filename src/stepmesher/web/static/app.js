@@ -10,6 +10,7 @@ const size = b => (b > 1e6 ? `${num(b / 1e6, 1)} Mo` : b > 1e3 ? `${num(b / 1e3,
 
 const STEPS = [
     { id: 'part', label: 'Pièce', role: 'var(--ink)' },
+    { id: 'source', label: 'Face source', role: 'var(--source)' },
     { id: 'edges', label: 'Arêtes', role: 'var(--keep)' },
     { id: 'faces', label: 'Faces régulières', role: 'var(--regular)' },
     { id: 'mesh', label: 'Maillage', role: 'var(--mesh)' },
@@ -19,7 +20,7 @@ const OK = new Set(['OK', 'OK_APPROX', 'OK_TET']);
 
 const S = {
     step: 'part', scene: null, loading: false, error: null, version: 0,
-    edges: new Map(), faces: new Set(), nextChain: 0, undo: [],
+    edges: new Map(), faces: new Set(), source: null, nextChain: 0, undo: [],
     mode: 'keep', chainMode: false, elements: 'sc8r',
     job: null, log: [], logSince: 0, result: null, saved: '', seeThrough: false,
 };
@@ -62,6 +63,7 @@ function stepState(id) {
     const running = S.job && S.job.running;
     switch (id) {
         case 'part': return S.scene ? 'done' : 'todo';
+        case 'source': return !S.scene ? 'locked' : S.source != null ? 'done' : 'todo';
         case 'edges': return !S.scene ? 'locked' : c.keep + c.remove ? 'done' : 'todo';
         case 'faces': return !S.scene ? 'locked' : c.faces ? 'done' : 'todo';
         case 'mesh': return !S.scene ? 'locked' : running ? 'todo' : S.result ? 'done' : 'todo';
@@ -73,6 +75,7 @@ function stepSummary(id) {
     const c = counts();
     switch (id) {
         case 'part': return S.scene ? S.scene.step : S.loading ? 'lecture…' : '';
+        case 'source': return !S.scene ? '' : S.source != null ? `face ${S.source}` : 'automatique';
         case 'edges': return !S.scene ? '' : c.keep + c.remove ? `${c.keep} à garder, ${c.remove} à supprimer` : 'aucune';
         case 'faces': return !S.scene ? '' : c.faces ? `${c.faces} face${c.faces > 1 ? 's' : ''}` : 'aucune';
         case 'mesh': return S.job && S.job.running ? `en cours… ${num(S.job.elapsed)} s` : S.result ? 'fait' : '';
@@ -131,9 +134,9 @@ function updateRail() {
 }
 function goto(id) {
     S.step = id;
-    Scene.setPickMode(id === 'edges' ? 'edge' : id === 'faces' ? 'face' : 'none');
+    Scene.setPickMode(id === 'edges' ? 'edge' : id === 'faces' || id === 'source' ? 'face' : 'none');
     if (id === 'result' && Scene.hasMesh()) setDisplay('mesh');
-    else if ((id === 'edges' || id === 'faces') && Scene.display() === 'mesh') setDisplay('geometry');
+    else if ((id === 'edges' || id === 'faces' || id === 'source') && Scene.display() === 'mesh') setDisplay('geometry');
     render();
 }
 
@@ -175,6 +178,25 @@ const PANELS = {
         ${sc.selection && sc.selection.message ? `<p class="note">${esc(sc.selection.message)}</p>` : ''}
         <h2>Autre pièce</h2>
         ${openBlock()}`;
+    },
+    source() {
+        return `<h1>Face source</h1>
+        <p class="lead">Le côté source de la tôle est maillé en quads, puis balayé selon sa normale jusqu'à
+          l'autre peau : un élément SC8R dans l'épaisseur. Cliquez une face de ce côté : <b>tout le côté
+          qui la porte</b> devient la source.</p>
+        <dl class="counts one"><div class="source"><dt>face source</dt>
+          <dd>${S.source != null ? `Face ${S.source}` : 'automatique'}</dd></div></dl>
+        <p class="hint">${S.source != null ? 'Un clic sur la même face revient au choix automatique.'
+            : 'Automatique : peau la moins découpée si l\'épaisseur varie, sinon la peau intérieure.'}</p>
+        <div class="actions">
+          <button type="button" class="secondary" id="undo" ${S.undo.length ? '' : 'disabled'}>Annuler</button>
+          <button type="button" class="ghost danger" id="clear-source" ${S.source != null ? '' : 'disabled'}>Automatique</button>
+        </div>
+        <details class="help"><summary>Quel côté choisir ?</summary>
+          <p>Celui dont le maillage doit être le plus propre, en général la face moule (non usinée) d'une
+          pièce composite : les marches d'épaisseur sont alors reportées sur l'autre peau.</p>
+          <p>Une face de chant (tranche) ne désigne aucun côté : le choix reste automatique.</p>
+        </details>`;
     },
     edges() {
         const c = counts();
@@ -237,6 +259,7 @@ const PANELS = {
             S.elements === 'tet' ? 'Tétraèdres quadratiques (pièces massives).' :
             'Règles de stepmesher : une pièce non plane part en tétra, sauf si des arêtes ou des faces sont choisies (SC8R).'}</p>
         <dl class="facts">
+          <dt>Source</dt><dd>${S.source != null ? `côté de la face ${S.source}` : 'automatique'}</dd>
           <dt>Sélection</dt><dd>${c.keep} arête(s) à garder, ${c.remove} à supprimer, ${c.faces} face(s) régulière(s)</dd>
           <dt>Sortie</dt><dd class="path">${esc(S.scene ? S.scene.out_dir : '')}</dd>
         </dl>
@@ -267,6 +290,7 @@ const PANELS = {
           <div><dt>Durée</dt><dd>${num(r.time_s)} s</dd></div>
         </dl>
         ${!ok && r.reasons.length ? `<p class="note error">${r.reasons.slice(0, 3).map(esc).join('<br>')}</p>` : ''}
+        ${r.reference && r.element_type === 'SC8R' ? `<p class="hint">Côté source : ${esc(r.reference)}</p>` : ''}
         ${r.tet_direct_failed ? '<p class="note">Le tétra direct a échoué : maillage SC8R obtenu à la place.</p>' : ''}
         ${refused.length ? `<h2>Faces maillées en libre</h2><ul class="refused">${refused.map(([f, why]) =>
             `<li><b>Face ${esc(f)}</b> : ${esc(why)}</li>`).join('')}</ul>` : ''}
@@ -289,6 +313,10 @@ function openBlock() {
 const BIND = {
     part(el) {
         bindOpen(el);
+    },
+    source(el) {
+        el.querySelector('#undo').addEventListener('click', undo);
+        el.querySelector('#clear-source').addEventListener('click', () => { pushUndo(); S.source = null; changed(); });
     },
     edges(el) {
         for (const b of el.querySelectorAll('[data-mode]')) b.addEventListener('click', () => { S.mode = b.dataset.mode; render(); });
@@ -330,17 +358,20 @@ function bindOpen(el) {
 
 // ================= selection =================
 function pushUndo() {
-    S.undo.push({ edges: new Map([...S.edges].map(([k, v]) => [k, { ...v }])), faces: new Set(S.faces) });
+    S.undo.push({ edges: new Map([...S.edges].map(([k, v]) => [k, { ...v }])), faces: new Set(S.faces), source: S.source });
     if (S.undo.length > 200) S.undo.shift();
 }
 function undo() {
     const u = S.undo.pop();
     if (!u) return;
-    S.edges = u.edges; S.faces = u.faces;
+    S.edges = u.edges; S.faces = u.faces; S.source = u.source;
     changed();
 }
+function sceneSelection() {
+    Scene.setSelection([...S.edges].map(([c, v]) => [c, v.action]), S.faces, S.source);
+}
 function changed() {
-    Scene.setSelection([...S.edges].map(([c, v]) => [c, v.action]), S.faces);
+    sceneSelection();
     render();
     scheduleSave();
 }
@@ -356,6 +387,7 @@ async function saveNow() {
         await post('api/selection', {
             edges: [...S.edges].map(([c, v]) => ({ c, action: v.action, chain: v.chain })),
             faces: [...S.faces],
+            source: S.source,
         });
         S.saved = 'ok';
     } catch (e) {
@@ -391,11 +423,17 @@ function pickFace(face) {
     if (S.faces.has(face)) S.faces.delete(face); else S.faces.add(face);
     changed();
 }
+function pickSource(face) {
+    pushUndo();
+    S.source = S.source === face ? null : face;
+    changed();
+}
 
 function onPick(info, e) {
     if (!info) return;
     if (info.kind === 'edge' && S.step === 'edges') pickEdge(info.curve, S.chainMode || e.shiftKey);
     else if (info.kind === 'face' && S.step === 'faces') pickFace(info.face);
+    else if (info.kind === 'face' && S.step === 'source') pickSource(info.face);
 }
 function onHover(info, x, y) {
     const tip = $('tip');
@@ -406,7 +444,8 @@ function onHover(info, x, y) {
         html = `<b>Arête ${info.curve}</b> · ${num(Scene.curveLength(info.curve), 1)} mm` +
             (v ? ` · ${v.action === 'keep' ? 'à garder' : 'à supprimer'}` : '');
     } else {
-        html = `<b>Face ${info.face}</b>` + (S.faces.has(info.face) ? ' · régulière' : '');
+        html = `<b>Face ${info.face}</b>` + (info.face === S.source ? ' · source' : '') +
+            (S.faces.has(info.face) ? ' · régulière' : '');
     }
     tip.innerHTML = html;
     const r = $('stage').getBoundingClientRect();
@@ -421,7 +460,8 @@ function updateLegend() {
     const it = (c, t) => `<span><i style="--c:${c}"></i>${t}</span>`;
     L.innerHTML = Scene.display() === 'mesh'
         ? it('#b0caE8', 'Élément') + it('#de4034', 'Hors cibles') + it('var(--keep)', 'Arête gardée')
-        : it('var(--keep)', 'À garder') + it('var(--remove)', 'À supprimer') + it('#80a6e6', 'Face régulière');
+        : it('var(--keep)', 'À garder') + it('var(--remove)', 'À supprimer') + it('#80a6e6', 'Face régulière') +
+          it('#4aa8a0', 'Face source');
 }
 
 function setDisplay(d) {
@@ -450,7 +490,7 @@ async function openPath(p) {
 }
 function afterOpen() {
     S.scene = null; S.result = null; S.job = null; S.log = []; S.logSince = 0;
-    S.edges = new Map(); S.faces = new Set(); S.undo = []; S.saved = '';
+    S.edges = new Map(); S.faces = new Set(); S.source = null; S.undo = []; S.saved = '';
     S.loading = true; S.error = null;
     S.step = 'part';
     render();
@@ -483,13 +523,14 @@ async function loadScene(version) {
         S.scene = meta;
         S.edges = new Map();
         S.faces = new Set(g.selection.faces || []);
+        S.source = g.selection.source == null ? null : g.selection.source;
         for (const e of g.selection.edges || []) {
             S.edges.set(e.c, { action: e.action, chain: e.chain });
             if (e.chain >= S.nextChain) S.nextChain = e.chain + 1;
         }
-        Scene.setSelection([...S.edges].map(([c, v]) => [c, v.action]), S.faces);
-        S.step = 'edges';
-        Scene.setPickMode('edge');
+        sceneSelection();
+        S.step = 'source';
+        Scene.setPickMode('face');
         if (g.has_result) await loadResult(false);
     } catch (e) {
         toast(e.message, true);

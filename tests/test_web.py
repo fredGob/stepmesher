@@ -72,15 +72,18 @@ def test_web_api_selection_mesh_result(step):
     # ligne entière : contient au moins la courbe de départ
     assert cur in c.get(f"/api/chain?c={cur}").get_json()["curves"]
 
-    r = c.post("/api/selection", json=dict(edges=[dict(c=cur, action="keep", chain=-1)], faces=[f_top])).get_json()
-    assert r["n_keep"] == 1 and r["n_faces"] == 1
+    r = c.post("/api/selection", json=dict(edges=[dict(c=cur, action="keep", chain=-1)], faces=[f_top],
+                                           source=f_top)).get_json()
+    assert r["n_keep"] == 1 and r["n_faces"] == 1 and r["source"] == f_top
     sel = EdgeSelection.load(sidecar_path(step))
-    assert len(sel.records) == 1 and len(sel.faces) == 1
+    assert len(sel.records) == 1 and len(sel.faces_by_action("regular")) == 1
+    assert len(sel.faces_by_action("source")) == 1
     # page rechargée : sélection courante ; autre session (relance) : relue par la géométrie
     g2 = c.get("/api/scene").get_json()
     assert g2["selection"]["faces"] == [f_top] and g2["selection"]["edges"][0]["c"] == cur
+    assert g2["selection"]["source"] == f_top
     s2 = _session(step)
-    assert s2.payload["selection"]["faces"] == [f_top]
+    assert s2.payload["selection"]["faces"] == [f_top] and s2.payload["selection"]["source"] == f_top
     assert [e["c"] for e in s2.payload["selection"]["edges"]] == [cur]
 
     # sélection vidée : fichier supprimé ; puis faces seules et maillage
@@ -106,6 +109,7 @@ def test_web_api_selection_mesh_result(step):
     assert m["n_cells"] == res["n_elements"] and m["n_tri"] > 0
     assert len(_decode(m["edges"], np.uint32)) % 2 == 0
     assert any(f["name"].endswith(".inp") for f in res["files"])
+    assert res["reference"]                                          # côté source affiché
 
 
 def test_web_stop_mesh(step):
@@ -154,9 +158,11 @@ def test_web_page_in_browser(step, tmp_path):
     finally:
         srv.shutdown()
     assert d["errors"] == [], d["errors"]
-    assert d["edges"]["keep"] == 1 and d["faces"] == 1
+    assert d["source"] is not None and d["edges"]["keep"] == 1 and d["faces"] == 1
+    assert "utilisateur" in d["result"]["reference"]
     assert d["result"]["status"] in ("OK", "OK_APPROX")
     assert d["result"]["structured"] == 1 and d["result"]["mesh_tri"] > 0
     assert d["display"] == "mesh"
     sel = EdgeSelection.load(sidecar_path(step))
-    assert len(sel.faces) == 1 and len(sel.records) == 1
+    assert len(sel.faces_by_action("regular")) == 1 and len(sel.faces_by_action("source")) == 1
+    assert len(sel.records) == 1

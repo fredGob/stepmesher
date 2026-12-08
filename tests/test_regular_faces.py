@@ -130,3 +130,61 @@ def test_tet_direct_family_with_faces_selected_goes_sc8r(trapeze, tmp_path):
     assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
     assert (rep.get("metrics") or {}).get("element_type", "SC8R") == "SC8R"
     assert rep["user_regular"]["structured"]
+
+
+def test_failed_tet_direct_falls_back_to_sc8r(trapeze, tmp_path):
+    """Famille en tétra direct, sans sélection, tétra en échec (seuils inatteignables) : la pièce
+    a deux peaux -> essais SC8R (dossier de travail créé), tétra raté gardé à part."""
+    from stepmesher.config import load_config
+    from stepmesher.process import process_part
+    step = tmp_path / trapeze.name
+    step.write_bytes(trapeze.read_bytes())
+    cfg = load_config(overrides={
+        "family": {"tet_direct": ["peau", "clip_autre", "fitting", "clip_plat"]},
+        "tet": {"netgen": False, "retry_size_mults": [], "flat_quality": 0.99, "flat_quality_t": 0.99,
+                "min_shape_quality": 0.99, "min_shape_quality_t": 0.99}})
+    out = tmp_path / "out"
+    rep = process_part(step, out, cfg)
+    assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
+    assert rep["tet_direct_failed"]["status"].startswith("FAILED")
+    assert (rep.get("metrics") or {}).get("element_type", "SC8R") == "SC8R"
+    assert not rep.get("fallback_reason")
+    assert (out / f"{step.stem}.inp").exists()
+    s_runs = [a for a in rep["attempts"] if a.get("geometry") == "S"]
+    assert s_runs and not [a for a in s_runs if a["status"] == "crash"], s_runs[:2]
+    assert "sans plancher" not in rep.get("geometry_pass", "")       # gagné par la passe S elle-même
+
+
+# ----------------------------------------------------------------------------- côté source
+
+def _ref_nodes_z(rep) -> np.ndarray:
+    """Cote des nœuds 1-4 des SC8R (peau de référence = face source du balayage)."""
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkIOXML import vtkXMLUnstructuredGridReader
+    r = vtkXMLUnstructuredGridReader()
+    r.SetFileName(str(Path(rep["output"]).with_suffix(".vtu")))
+    r.Update()
+    g = r.GetOutput()
+    P = vtk_to_numpy(g.GetPoints().GetData())
+    conn = vtk_to_numpy(g.GetCells().GetConnectivityArray()).reshape(-1, 8)
+    return P[conn[:, :4], 2]
+
+
+@pytest.mark.parametrize("z_source", [0.0, T])
+def test_user_source_side(trapeze, tmp_path, cfg, z_source):
+    """Face source cliquée (dessus ou dessous) : tout ce côté est la peau de référence, maillée
+    en quads puis balayée vers l'autre peau (nœuds 1-4 des SC8R sur la face choisie)."""
+    pytest.importorskip("vtkmodules")
+    from stepmesher.pick.scene import build_scene
+    from stepmesher.process import process_part
+    step = tmp_path / trapeze.name
+    step.write_bytes(trapeze.read_bytes())
+    sc = build_scene(step)
+    f = _face_at_z(sc, z_source)
+    EdgeSelection(step=step.name, faces=[FaceRecord("source", face_samples(sc.P, sc.T[sc.tri_face == f]).tolist(),
+                                                    tag=f)]).save(sidecar_path(step))
+    rep = process_part(step, tmp_path / "out", cfg)
+    assert rep["status"] in ("OK", "OK_APPROX"), rep.get("reasons")
+    assert "utilisateur" in rep["analysis"]["reference_reason"]
+    assert rep["edges"]["source"] == 1
+    assert np.allclose(_ref_nodes_z(rep), z_source, atol=1e-6)

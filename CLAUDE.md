@@ -22,7 +22,7 @@ stepmesher pick piece.stp                           # application dans le naviga
                                                    # (lu automatiquement par `stepmesher mesh`), « Mailler » + résultat ;
                                                    # `pick` seul = choix du fichier dans la page ; `--simple` = fenêtre VTK
 stepmesher mesh piece.stp -o out --elements sc8r    # type d'éléments imposé (auto par défaut)
-pytest -m "not real"                               # 167 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
+pytest -m "not real"                               # 170 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
                                                    # test navigateur si Playwright Node présent)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
@@ -533,6 +533,21 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   `web/vendor/` (ignorée par git), dossier `fe_solver*` voisin, sinon téléchargement.
   **Qt (`pick/gui.py`) supprimé**, `--simple` garde la fenêtre VTK. Tests `tests/test_web.py`
   (API complète + arrêt + vraie page via `tests/web_drive.js` si Playwright Node).
+- **Face source (Fred : « choisir la face source à mailler en quad, et appliquer un sweep
+  dessus » ; choix : le CÔTÉ source, 1 SC8R, normale à la source)** : c'est exactement le modèle
+  existant (peau de référence maillée en quads, `offset.py` pousse les nœuds selon la normale
+  vers l'autre peau) ; seul le CHOIX de la peau était automatique (`classify.choose_reference_side`).
+  `edgesel` : action de face « source » ; `process._user_edges` -> `source_faces` dans le fichier
+  de lignes ; `pipeline.user_source_side` (points -> faces, vote par `sk.side_of_face` ; chant ou
+  face introuvable = message + choix automatique) remplace le choix dans `prepare_part`
+  (`reference_reason` = « peau choisie par l'utilisateur (face source) ») ; vaut demande de SC8R.
+  Web : étape « Face source » (première après Pièce, ouverte au chargement ; couleur sarcelle,
+  bouton Automatique), `selection.source`, « Côté source » dans le résultat. Tests
+  `test_user_source_side` (dessus / dessous : nœuds 1-4 des SC8R sur la face cliquée), test_web.
+- **Bug corrigé (même jour)** : repli tétra direct raté -> SC8R : le dossier `sc8r_after_tet`
+  n'était pas créé -> TOUS les essais S plantaient (FileNotFoundError à l'écriture du JSON) ; le
+  dernier recours « sans plancher » (qui crée son dossier) masquait le défaut sur une plaque
+  simple. Test `test_failed_tet_direct_falls_back_to_sc8r` (aucun essai S planté).
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

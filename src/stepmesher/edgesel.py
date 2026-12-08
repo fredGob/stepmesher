@@ -31,7 +31,7 @@ FORMAT = "stepmesher-edges"
 VERSION = 2
 SUFFIX = ".keep.json"
 ACTIONS = ("keep", "remove")
-FACE_ACTIONS = ("regular",)
+FACE_ACTIONS = ("regular", "source")   # face régulière / face du côté source (peau de référence)
 
 
 @dataclass

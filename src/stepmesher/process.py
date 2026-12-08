@@ -61,7 +61,7 @@ def _sc8r_passes(step, work, cfg, reference_skin, report, T0, has_microfix, vtag
         ed = report.get("edges") or {}
         if choice == "sc8r":
             log.info("famille %s (tétra direct par défaut) : SC8R demandé -> essais SC8R", fam)
-        elif ed.get("keep") or ed.get("remove") or ed.get("faces"):
+        elif ed.get("keep") or ed.get("remove") or ed.get("faces") or ed.get("source"):
             log.info("famille %s (tétra direct par défaut) : sélection de l'utilisateur (%s) -> essais SC8R",
                      fam, Path(ed.get("file", "")).name)
         else:
@@ -245,7 +245,9 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
             report["tet_direct_failed"] = tet_rep
             for k in ("status", "reasons", "fallback_reason"):
                 report.pop(k, None)
-            w, b = _sc8r_pass(pa, v_clean["analysis_json"], work / "sc8r_after_tet", cfg, report, T0, tag="S")
+            w_tet = work / "sc8r_after_tet"
+            w_tet.mkdir(parents=True, exist_ok=True)
+            w, b = _sc8r_pass(pa, v_clean["analysis_json"], w_tet, cfg, report, T0, tag="S")
             v_clean = dict(v_clean, tet_direct=None, winner=w, best=b)
         if v_clean["no_skin"]:
             log.warning("pièce %s : pas de maillage SC8R possible -> repli tétraédrique",
@@ -423,9 +425,11 @@ def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path
         return step, cfg
     keep, remove = sel.by_action("keep"), sel.by_action("remove")
     regular = sel.faces_by_action("regular")
-    info = dict(file=str(sp), keep=len(keep), remove=len(remove), faces=len(regular), status="read")
-    log.info("sélection %s : %d arête(s) à garder, %d à supprimer, %d face(s) régulière(s)", sp.name,
-             len(keep), len(remove), len(regular))
+    source = sel.faces_by_action("source")
+    info = dict(file=str(sp), keep=len(keep), remove=len(remove), faces=len(regular), source=len(source),
+                status="read")
+    log.info("sélection %s : %d arête(s) à garder, %d à supprimer, %d face(s) régulière(s)%s", sp.name,
+             len(keep), len(remove), len(regular), ", face source choisie" if source else "")
     try:
         if sel.step_sha1 and sel.step_sha1 != file_sha1(step):
             log.warning("sélection faite sur une autre version du STEP : correspondance géométrique seule")
@@ -455,7 +459,8 @@ def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path
                         r.get("status"))
     lf = work / "edge_lines.json"
     lf.write_text(json.dumps(dict(keep=lines_keep, remove=[r.points for r in remove],
-                                  regular_faces=[r.points for r in regular])))
+                                  regular_faces=[r.points for r in regular],
+                                  source_faces=[r.points for r in source])))
     cfg = Config(cfg.to_dict())
     cfg.data["edges"]["lines_file"] = str(lf)
     report["edges"] = info

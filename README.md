@@ -47,7 +47,7 @@ dans un dossier `fe_solver*` voisin s'il existe, sinon téléchargée une fois (
 stepmesher mesh piece.stp -o out/
 stepmesher mesh stps_test/ -o out/ -r
 
-# choisir à la souris les arêtes à garder / supprimer et les faces régulières, mailler (§ 2.1)
+# choisir à la souris la face source, les arêtes à garder / supprimer et les faces régulières, mailler (§ 2.1)
 stepmesher pick piece.stp            # navigateur ; écrit piece.keep.json, lu ensuite par `mesh`
 
 # imposer le type d'éléments (défaut auto : règles de famille)
@@ -113,6 +113,7 @@ chemin collé.
 | Étape | Effet |
 |---|---|
 | **Pièce** | fichier, dossier, nombre de faces / arêtes ; ouvrir une autre pièce |
+| **Face source** | un clic sur une face (sarcelle) : **tout le côté qui la porte** devient la face source — maillée en quads puis balayée selon la normale jusqu'à l'autre peau (1 SC8R dans l'épaisseur, nœuds 1-4 sur la source) ; **Automatique** = choix du mailleur (épaisseur variable : peau la moins découpée ; sinon peau intérieure) |
 | **Arêtes** | mode **À garder** (vert) / **À supprimer** (rouge), **Ligne entière** (arêtes tangentes prolongées, virage < 20° ; ou Maj+clic), **Annuler** (Ctrl+Z), **Tout effacer** ; touches `G` / `X` |
 | **Faces régulières** | un clic ajoute / retire une face (bleu) : maillée en **rangées régulières**, 4 coins trouvés automatiquement (plus forts angles du contour) |
 | **Maillage** | éléments **SC8R** (défaut) / **Auto** / **Tétra C3D10**, **Mailler** / **Arrêter**, journal en direct ; sortie dans `piece_maillage/` à côté du STEP |
@@ -130,6 +131,10 @@ Une sélection vaut demande de SC8R : une pièce d'une famille maillée en tétr
 est alors maillée en SC8R. Sans sélection, si le tétra direct échoue sur une pièce à deux peaux,
 le SC8R est tenté ensuite (le maillage tétra raté est gardé sous `piece.tet.FAILED.inp`).
 
+- **face source** : le côté (peau) qui porte la face cliquée devient la peau de référence, au
+  lieu du choix automatique ; la face d'un chant est refusée (journal). Le rapport le dit
+  (`analysis.reference_reason` : « peau choisie par l'utilisateur (face source) »), la page de
+  résultat aussi (« Côté source ») ;
 - **face régulière** : retrouvée par ses points (une face de la peau opposée est reportée sur la
   peau de référence en vis-à-vis) ; ses 4 coins sont les plus forts virages du contour, ses
   côtés opposés reçoivent le même nombre de segments (pair), en accord avec les faces voisines en
@@ -151,7 +156,7 @@ le SC8R est tenté ensuite (le maillage tétra raté est gardé sous `piece.tet.
   motivé dans le journal sinon (faces non tangentes, ligne sélectionnée en partie).
 
 Le rapport JSON (`edges`) et le journal donnent le détail (lignes retrouvées, imprimées,
-supprimées, faces régulières). Options : `--out` (autre fichier), `--size` (finesse
+supprimées, faces régulières, face source). Options : `--out` (autre fichier), `--size` (finesse
 d'affichage), `--port` (défaut 8770, ou le suivant libre), `--no-browser`, `--screenshot img.png`
 (image sans fenêtre), `--simple` (fenêtre VTK au clavier), `--config` (configuration passée au
 maillage lancé par le bouton). `[edges] enabled = false` ignore les sélections.

@@ -191,7 +191,7 @@ class Session:
         self.step: Path | None = None
         self.scene = None
         self.payload: dict | None = None
-        self.selection: dict = dict(edges=[], faces=[], message="")   # sélection courante (numéros de la scène)
+        self.selection: dict = dict(edges=[], faces=[], source=None, message="")   # sélection courante (numéros de la scène)
         self.version = 0
         self.loading = False
         self.error: str | None = None
@@ -269,7 +269,7 @@ class Session:
     def _read_selection(self, step: Path, sc) -> dict:
         """Sélection existante relue par la géométrie (le STEP a pu être renuméroté)."""
         p = self.keep_override if self.keep_override else sidecar_path(step)
-        out = dict(edges=[], faces=[], message="")
+        out = dict(edges=[], faces=[], source=None, message="")
         if not p.exists():
             return out
         try:
@@ -294,17 +294,22 @@ class Session:
             if not m["faces"]:
                 f_lost += 1
                 continue
+            if r.action == "source":
+                out["source"] = int(max(m["faces"], key=m["faces"].get))
+                continue
             f_found += 1
             out["faces"] += [int(f) for f in m["faces"]]
         out["faces"] = sorted(set(out["faces"]))
         msg = f"sélection relue : {found} arête(s), {f_found} face(s)"
+        if out["source"] is not None:
+            msg += ", face source"
         if lost or f_lost:
             msg += f" ; introuvables : {lost} arête(s), {f_lost} face(s)"
         out["message"] = msg
         return out
 
     # ---- sélection
-    def save_selection(self, edges: list, faces: list) -> dict:
+    def save_selection(self, edges: list, faces: list, source: int | None = None) -> dict:
         with self.lock:
             sc, step = self.scene, self.step
         if sc is None:
@@ -318,14 +323,18 @@ class Session:
             recs.append(EdgeRecord(action=act, points=np.round(sc.curves[c], 5).tolist(),
                                    length=round(float(sc.curve_len[c]), 5), chain=int(e.get("chain", -1)), tag=c))
         frecs = []
-        for f in sorted({int(f) for f in faces}):
+        todo = [("regular", f) for f in sorted({int(f) for f in faces})]
+        if source is not None:
+            todo.append(("source", int(source)))
+        Pf = np.asarray(sc.P, float)
+        for act, f in todo:
             T = sc.T[sc.tri_face == f]
             if not len(T):
                 continue
-            Pf = np.asarray(sc.P, float)
             a = np.cross(Pf[T[:, 1]] - Pf[T[:, 0]], Pf[T[:, 2]] - Pf[T[:, 0]])
-            frecs.append(FaceRecord(action="regular", points=np.round(face_samples(sc.P, T), 5).tolist(),
+            frecs.append(FaceRecord(action=act, points=np.round(face_samples(sc.P, T), 5).tolist(),
                                     area=round(float(0.5 * np.linalg.norm(a, axis=1).sum()), 3), tag=f))
+        src = [r.tag for r in frecs if r.action == "source"]
         sha = ""
         try:
             sha = file_sha1(step)
@@ -334,15 +343,17 @@ class Session:
         sel = EdgeSelection(step=step.name, step_sha1=sha, records=recs, faces=frecs)
         with self.lock:
             self.selection = dict(edges=[dict(c=r.tag, action=r.action, chain=r.chain) for r in recs],
-                                  faces=[r.tag for r in frecs], message="")
+                                  faces=[r.tag for r in frecs if r.action == "regular"],
+                                  source=src[0] if src else None, message="")
         p = self.keep_path
         if not recs and not frecs:
             if p.exists():
                 p.unlink()
-            return dict(saved=str(p), removed=True, n_keep=0, n_remove=0, n_faces=0)
+            return dict(saved=str(p), removed=True, n_keep=0, n_remove=0, n_faces=0, source=None)
         sel.save(p)
         return dict(saved=str(p), removed=False, n_keep=len(sel.by_action("keep")),
-                    n_remove=len(sel.by_action("remove")), n_faces=len(frecs))
+                    n_remove=len(sel.by_action("remove")), n_faces=len(sel.faces_by_action("regular")),
+                    source=src[0] if src else None)
 
     def chain(self, c: int) -> list[int]:
         from ..pick.scene import tangent_chain
@@ -511,6 +522,7 @@ def read_result(step: Path, with_mesh: bool = True) -> dict | None:
         small_pct=(m.get("regularity") or {}).get("small_pct"),
         irregular_faces=(m.get("topology") or {}).get("n_faces"),
         family=(rep.get("analysis") or {}).get("family"), kind=(rep.get("analysis") or {}).get("kind"),
+        reference=(rep.get("analysis") or {}).get("reference_reason"),
         time_s=round(float((rep.get("timings") or {}).get("total", 0.0)), 1),
         user_regular=dict(asked=len(ur.get("asked", [])), structured=len(ur.get("structured", [])),
                           refused=ur.get("refused") or {}),
@@ -576,7 +588,7 @@ def create_app(session: Session, vtkjs: Path | None):
     def selection():
         d = request.get_json(force=True, silent=True) or {}
         try:
-            return jsonify(session.save_selection(d.get("edges", []), d.get("faces", [])))
+            return jsonify(session.save_selection(d.get("edges", []), d.get("faces", []), d.get("source")))
         except Exception as e:  # noqa: BLE001
             return err(e)
 

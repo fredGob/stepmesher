@@ -296,6 +296,44 @@ def user_faces(cfg, st, ref_faces, opp_faces, t_max: float, diag: float, msgs: l
     return dict(regular_faces=sorted(out))
 
 
+def user_source_side(cfg, st, sk, diag: float, msgs: list) -> tuple[int, str] | None:
+    """Côté source choisi par l'utilisateur (`source_faces` du fichier des lignes : points pris
+    sur une face) : la peau qui porte cette face devient la peau de RÉFÉRENCE (maillée en quads,
+    puis décalée selon la normale jusqu'à l'autre peau). None : choix automatique (rien de
+    choisi, face introuvable ou sur un chant : signalé)."""
+    lf = cfg.data.get("edges", {}).get("lines_file", "")
+    if not lf or not Path(lf).exists():
+        return None
+    recs = json.loads(Path(lf).read_text()).get("source_faces", [])
+    if not recs:
+        return None
+    from ..edgesel import match_faces
+    tol = max(0.3, 2e-4 * diag)
+    votes = {0: 0.0, 1: 0.0}
+    chant = lost = 0
+    for P in recs:
+        m = match_faces(np.asarray(P, float).reshape(-1, 3), st.P, st.T, st.face, tol)
+        if not m["faces"]:
+            lost += 1
+            continue
+        on_skin = False
+        for f, frac in m["faces"].items():
+            sd = sk.side_of_face.get(int(f))
+            if sd is not None:
+                votes[int(sd)] += float(frac)
+                on_skin = True
+        if not on_skin:
+            chant += 1
+    if votes[0] == 0 and votes[1] == 0:
+        msgs.append("face source de l'utilisateur " + ("sur un chant" if chant else "introuvable")
+                    + " : choix automatique de la peau de référence")
+        return None
+    side = 0 if votes[0] >= votes[1] else 1
+    if votes[0] and votes[1]:
+        msgs.append("faces source de l'utilisateur sur les deux peaux : peau la plus désignée retenue")
+    return side, "peau choisie par l'utilisateur (face source)"
+
+
 def _mid_points(curves) -> list:
     pts = []
     for c in curves:
@@ -429,7 +467,15 @@ def prepare_part(step_path: str | Path, workdir: str | Path, cfg, reference_skin
     mode = reference_skin or cfg["mesh"]["reference_skin"]
     # choix de la peau : basé sur la classification d'épaisseur (constant/variable/massive),
     # pas sur le type "profile" (balayage) qui ne change pas ce choix pour l'instant
-    ref, why = C.choose_reference_side(st, sk, cls.get("thickness_kind", kind), mode)
+    us = None
+    try:
+        us = user_source_side(cfg, st, sk, diag, msgs)
+    except Exception as e:  # noqa: BLE001 - la sélection ne doit jamais bloquer l'analyse
+        msgs.append(f"face source de l'utilisateur : ignorée ({type(e).__name__}: {e})"[:200])
+    if us is not None:
+        ref, why = us
+    else:
+        ref, why = C.choose_reference_side(st, sk, cls.get("thickness_kind", kind), mode)
     ref_faces = sorted(f for f, s in sk.side_of_face.items() if s == ref)
     opp_faces = sorted(f for f, s in sk.side_of_face.items() if s != ref)
     ref_tri = np.isin(st.face, ref_faces) & sk.tri_anti & np.isfinite(sk.tri_t)
