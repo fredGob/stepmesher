@@ -25,6 +25,10 @@ C:\Users\SA516207\WORK\.venv\Scripts\Activate.ps1
 - Terminal PowerShell : artefacts d'encodage sur les accents (é→Ú, è→Þ, ×→Î) dans les
   sorties — cosmétique, ignorer.
 - `cadquery-ocp` (kernel OpenCASCADE, module `OCP`) est installé dans ce venv.
+- Interface à boutons de `stepmesher pick` (08/12/2026) : il faut **`pip install PySide6-Essentials`**
+  dans ce venv (sinon repli automatique sur l'ancienne fenêtre VTK au clavier). Après avoir
+  téléchargé une nouvelle version du dépôt dans un AUTRE dossier, refaire `pip install -e . --no-deps`
+  dans ce dossier : la commande `stepmesher` exécute le code du dossier de la dernière installation.
 - `netgen-mesher` (Netgen 6.2, mailleur tétra) est installé dans ce venv (20/10/2026).
 - La commande `stepmesher` du venv pointe sur CE dépôt depuis le 20/10/2026 (`pip install -e .`,
   avant : copie `01_ASSY\4_upper\stepmesher`). Les STEP V5311419700000 sont dans `..\V5311419700000`.
@@ -36,6 +40,8 @@ C:\Users\SA516207\WORK\.venv\Scripts\Activate.ps1
 pip install -e .                 # base
 pip install -e .[clean]          # + kernel OCP (cadquery-ocp) : nettoyage géométrique du STEP
 pip install -e .[test]           # + pytest
+pip install -e .[gui]            # + PySide6 : interface à boutons de `stepmesher pick`
+stepmesher pick "chemin\piece.stp"                # choisir les arêtes, bouton « Mailler », voir le maillage
 
 stepmesher mesh <dossier|fichiers.stp> -o out/    # lot ; summary.csv + par pièce .inp/.vtu/.json/.log
 stepmesher mesh piece.stp -o out --no-tet         # SC8R uniquement (échoue vite, utile en debug)

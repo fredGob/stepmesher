@@ -17,10 +17,11 @@ stepmesher mesh stps_test/ -o out/                  # lot ; summary.csv + par pi
 stepmesher inspect piece.stp                        # analyse seule
 stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
-stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
-                                                   # (lu automatiquement par `stepmesher mesh`) ; `pick` seul
-                                                   # = choix du fichier (fenêtre tkinter/zenity, sinon liste)
-pytest -m "not real"                               # 160 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
+stepmesher pick piece.stp                           # fenêtre à boutons (Qt/PySide6) : arêtes à garder / supprimer
+                                                   # -> piece.keep.json (lu automatiquement par `stepmesher mesh`),
+                                                   # bouton « Mailler » + affichage du maillage ; `pick` seul =
+                                                   # choix du fichier ; `--simple` = ancienne fenêtre VTK au clavier
+pytest -m "not real"                               # 161 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK/Qt : xvfb-run)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -466,11 +467,31 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   nombre de segments à tous les arcs (R40 ... R5 : 1-2 mm au coin intérieur) ou reporte tout le
   décalage sur une bande (rampe intérieure dégradée, quad à 0,09). `align_columns` n'y fait rien :
   les sommets de raccord arc/droite sont des ancrages fixes.
-- **08/12 — Fred : « si je fais `stepmesher pick` j'ai une erreur d'argument »** (il tapait la
-  commande SEULE ; les noms réels sont du type `part_002_D_NF5320406201.stp`, dossiers à espaces
-  possibles). Corrigé : fichier facultatif (`cli._choose_step`) -> fenêtre de choix (tkinter, sinon
-  zenity si affichage), sinon liste numérotée des STEP du dossier. Leçon : donner des commandes
-  qui marchent telles quelles, sans chemin à deviner.
+- **08/12 — Fred : « si je fais `stepmesher pick` j'ai une erreur d'argument »** : VRAIE cause = la
+  commande `stepmesher` de son venv exécutait encore le code de l'ANCIEN dossier (installation
+  éditable faite ailleurs ; nouvelle branche téléchargée dans un autre dossier -> `pick` inconnu).
+  Corrigé chez lui par `pip install -e . --no-deps` dans le nouveau dossier. Au passage : fichier
+  facultatif (`cli._choose_step`) -> fenêtre de choix (tkinter, sinon zenity), sinon liste
+  numérotée des STEP du dossier. Leçons : donner des commandes qui marchent telles quelles ; après
+  un téléchargement dans un nouveau dossier, TOUJOURS rappeler `pip install -e . --no-deps`.
+- **08/12 — interface à boutons (Fred : « pas du tout pratique, il faut des boutons, notamment
+  pour changer de mode (garder / exclure) et un bouton pour mailler et voir le mesh »)** ; choix
+  de Fred : maillage affiché à la fin (journal en direct pendant le calcul), boutons Ligne entière,
+  Annuler / Tout effacer, vues prédéfinies ; poste **Windows**. `pick/gui.py` (PySide6, extra
+  `[gui]` = `PySide6-Essentials`) : vue VTK dans Qt (`QVTKRenderWindowInteractor`) + panneau
+  (Garder / Supprimer exclusifs, Ligne entière, Annuler, Tout effacer, Enregistrer, compteurs ;
+  Dessus / Dessous / Iso / Recentrer = axes principaux de la pièce, Faces transparentes ; Mailler
+  -> `QProcess` `python -m stepmesher.cli mesh <step> -o <stem>_maillage -v`, journal filtré
+  (ANSI, bannières OCP), Arrêter = arbre de processus tué (`taskkill /T` sous Windows) ;
+  Géométrie / Maillage = bascule, .vtu affiché avec les éléments `quality_warn` en rouge, statut /
+  éléments / jacobien min lus dans le JSON). Repli automatique sur la fenêtre VTK simple si
+  PySide6 manque (`--simple` pour la forcer). **Pièges** : (1) importer les modules de rendu VTK
+  (`_vtk()`) AVANT de créer le widget Qt, sinon plantage au premier rendu ; (2) **aucun
+  observateur Python dans VTK sous Qt** : un rappel `MouseMoveEvent` plantait le processus
+  (segfault dans `vtkPythonCommand::Execute`, Python 3.13 + VTK 9.3, dépendant de détails sans
+  rapport) -> souris gérée côté Qt (sous-classe `View` : clic sans glisser, Maj+clic, survol,
+  clavier jamais transmis à VTK). Test `test_pick_gui_buttons_and_mesh` (vrais clics souris, mode,
+  effacer / annuler, ligne entière, Mailler, bascule ; sous xvfb-run, échoue si plantage).
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

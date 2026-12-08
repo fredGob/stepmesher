@@ -38,7 +38,9 @@ def _vtk():
 
 class PickApp:
     def __init__(self, step: str | Path, scene: Scene, out_path: str | Path | None = None,
-                 offscreen: bool = False, size=(1400, 900)):
+                 offscreen: bool = False, size=(1400, 900), win=None):
+        """win : fenêtre de rendu VTK fournie par l'appelant (interface Qt) ; sinon créée ici."""
+        self._ext_win = win
         self.step = Path(step)
         self.scene = scene
         self.out_path = Path(out_path) if out_path else sidecar_path(self.step)
@@ -52,6 +54,10 @@ class PickApp:
         self.hover: int | None = None
         self.show_help = True
         self.faces_transparent = False
+        self.chain_mode = False                 # interrupteur « ligne entière » (équivaut à Maj+clic)
+        self.display = "geometry"               # "geometry" (sélection) ou "mesh" (maillage calculé)
+        self.mesh_actor = None
+        self.on_change = None                   # rappel après un changement de sélection (interface Qt)
         self.messages: list[str] = []
         self._curve_ids = np.array(sorted(scene.curves), dtype=np.int64)
         self._build()
@@ -169,12 +175,16 @@ class PickApp:
             self.ren.AddActor(a)
         self.ren.AddActor2D(self.status)
         self.ren.AddActor2D(self.info)
-        self.win = rc.vtkRenderWindow()
-        self.win.SetSize(*self.size)
-        self.win.AddRenderer(self.ren)
-        self.win.SetWindowName(f"stepmesher pick - {self.step.name}")
-        if self.offscreen:
-            self.win.SetOffScreenRendering(1)
+        if self._ext_win is not None:
+            self.win = self._ext_win
+            self.win.AddRenderer(self.ren)
+        else:
+            self.win = rc.vtkRenderWindow()
+            self.win.SetSize(*self.size)
+            self.win.AddRenderer(self.ren)
+            self.win.SetWindowName(f"stepmesher pick - {self.step.name}")
+            if self.offscreen:
+                self.win.SetOffScreenRendering(1)
         self.picker = rc.vtkCellPicker()
         self.picker.SetTolerance(0.004)
         self.picker.PickFromListOn()
@@ -232,6 +242,8 @@ class PickApp:
         if self.messages:
             info += "\n" + self.messages[-1]
         self.info.SetInput(info)
+        if self.on_change is not None:
+            self.on_change()
 
     def _push_undo(self):
         self.undo.append(dict(self.state))
@@ -262,6 +274,14 @@ class PickApp:
     def undo_last(self):
         if self.undo:
             self.state = self.undo.pop()
+            self.dirty = True
+            self._refresh()
+
+    def clear_all(self):
+        """Toute la sélection effacée (annulable)."""
+        if self.state:
+            self._push_undo()
+            self.state = {}
             self.dirty = True
             self._refresh()
 
@@ -363,6 +383,15 @@ class PickApp:
             return self._screen_nearest(x, y, cands)
         return None
 
+    def hover_at(self, x: float, y: float) -> bool:
+        """Arête survolée en (x, y) (None : aucune) ; True si elle a changé (rendu à refaire)."""
+        c = self.pick(x, y) if self.display == "geometry" else None
+        if c == self.hover:
+            return False
+        self.hover = c
+        self._refresh()
+        return True
+
     def click(self, x: float, y: float, shift: bool = False) -> list[int]:
         c = self.pick(x, y)
         if c is None:
@@ -412,13 +441,110 @@ class PickApp:
     def set_faces_transparent(self, on: bool):
         self.faces_transparent = on
         self.faces_actor.GetProperty().SetOpacity(0.35 if on else 1.0)
+        if self.mesh_actor is not None:
+            self.mesh_actor.GetProperty().SetOpacity(0.35 if on else 1.0)
+
+    def principal_axes(self) -> np.ndarray:
+        """Axes principaux de la pièce (lignes : plus grande -> plus petite dimension). Pour une
+        plaque, le dernier est sa normale, orientée vers +Z (ou l'axe global dominant)."""
+        P = np.asarray(self.scene.P, float)
+        if len(P) < 3:
+            return np.eye(3)
+        _, _, vt = np.linalg.svd(P - P.mean(0), full_matrices=False)
+        n = vt[2]
+        k = 2 if abs(n[2]) > 0.3 else int(np.argmax(np.abs(n)))
+        if n[k] < 0:
+            vt = vt.copy()
+            vt[2] = -n
+        return vt
+
+    def view(self, name: str):
+        """Vues prédéfinies : « dessus » / « dessous » (selon la plus petite dimension de la pièce :
+        normale d'une plaque), « iso », « recentrer » (même direction, pièce entière)."""
+        cam = self.ren.GetActiveCamera()
+        if name == "recentrer":
+            self.ren.ResetCamera()
+            return
+        A = self.principal_axes()
+        if name == "dessus":
+            self.set_view(direction=A[2], up=A[1])
+        elif name == "dessous":
+            self.set_view(direction=-A[2], up=A[1])
+        else:
+            self.set_view(direction=A[2] + 0.8 * A[0] - 0.8 * A[1], up=A[2])
+        self.ren.ResetCamera()
+        cam.Zoom(1.1)
+
+    def show_mesh(self, vtu: str | Path) -> dict:
+        """Maillage calculé (.vtu de `stepmesher mesh`) ajouté à la vue : surface avec arêtes,
+        éléments hors cibles (quality_warn > 0) en rouge. Renvoie le nombre d'éléments."""
+        cc, dm, fc, io, rc, ns = self._mods
+        from vtkmodules.vtkFiltersGeometry import vtkDataSetSurfaceFilter
+        from vtkmodules.vtkIOXML import vtkXMLUnstructuredGridReader
+        rd = vtkXMLUnstructuredGridReader()
+        rd.SetFileName(str(vtu))
+        rd.Update()
+        ug = rd.GetOutput()
+        n_cells = int(ug.GetNumberOfCells())
+        sf = vtkDataSetSurfaceFilter()
+        sf.SetInputData(ug)
+        sf.Update()
+        surf = sf.GetOutput()
+        warn = surf.GetCellData().GetArray("quality_warn")
+        n_warn = 0
+        w = ns.vtk_to_numpy(warn) if warn is not None else np.zeros(surf.GetNumberOfCells())
+        if warn is not None:
+            wc = ug.GetCellData().GetArray("quality_warn")
+            n_warn = int((ns.vtk_to_numpy(wc) > 0).sum()) if wc is not None else 0
+        cols = np.where((w > 0)[:, None], np.array([[230, 40, 40]], np.uint8), np.array([[165, 200, 235]], np.uint8))
+        arr = ns.numpy_to_vtk(np.ascontiguousarray(cols.astype(np.uint8)), deep=True,
+                              array_type=cc.VTK_UNSIGNED_CHAR)
+        arr.SetName("rgb")
+        surf.GetCellData().SetScalars(arr)
+        m = rc.vtkPolyDataMapper()
+        m.SetInputData(surf)
+        m.SetScalarModeToUseCellData()
+        m.SetColorModeToDirectScalars()
+        m.SetResolveCoincidentTopologyToPolygonOffset()
+        m.SetRelativeCoincidentTopologyPolygonOffsetParameters(1.5, 1.5)
+        if self.mesh_actor is not None:
+            self.ren.RemoveActor(self.mesh_actor)
+        self.mesh_actor = rc.vtkActor()
+        self.mesh_actor.SetMapper(m)
+        pr = self.mesh_actor.GetProperty()
+        pr.EdgeVisibilityOn()
+        pr.SetEdgeColor(0.15, 0.15, 0.2)
+        pr.SetAmbient(0.3)
+        pr.SetDiffuse(0.75)
+        pr.SetLineWidth(1.0)
+        pr.SetOpacity(0.35 if self.faces_transparent else 1.0)
+        self.mesh_actor.PickableOff()
+        self.ren.AddActor(self.mesh_actor)
+        self.set_display("mesh")
+        return dict(n_cells=n_cells, n_warn=n_warn)
+
+    def set_display(self, mode: str):
+        """« geometry » : faces et arêtes de la CAO (sélection possible) ; « mesh » : maillage
+        calculé, lignes choisies superposées (sélection inactive)."""
+        if mode == "mesh" and self.mesh_actor is None:
+            mode = "geometry"
+        self.display = mode
+        geo = mode == "geometry"
+        self.faces_actor.SetVisibility(geo)
+        self.edges_actor.SetVisibility(geo)
+        if self.mesh_actor is not None:
+            self.mesh_actor.SetVisibility(not geo)
+        if not geo:
+            self.hover = None
+        self._refresh()
 
     # ------------------------------------------------------------------ interaction
-    def run(self):
-        cc, dm, fc, io, rc, ns = self._mods
+    def attach(self, iren, keys: bool = True):
+        """Fenêtre VTK simple : clic (sans glisser) = arête ; Maj+clic = ligne ; survol en jaune ;
+        glisser = tourner. keys : raccourcis clavier VTK. L'interface Qt (gui.py) n'utilise PAS
+        ces rappels Python dans VTK (plantages avec Python 3.13 + VTK 9.3 sous Qt) : elle gère la
+        souris côté Qt."""
         from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
-        iren = rc.vtkRenderWindowInteractor()
-        iren.SetRenderWindow(self.win)
         style = vtkInteractorStyleTrackballCamera()
         iren.SetInteractorStyle(style)
         app = self
@@ -437,19 +563,16 @@ class PickApp:
             p0 = press.get("pos", pos)
             if not press.get("shift"):
                 style.OnLeftButtonUp()
-            if abs(pos[0] - p0[0]) + abs(pos[1] - p0[1]) <= 3:
-                app.click(pos[0], pos[1], shift=press.get("shift", False))
+            if abs(pos[0] - p0[0]) + abs(pos[1] - p0[1]) <= 3 and app.display == "geometry":
+                app.click(pos[0], pos[1], shift=press.get("shift", False) or app.chain_mode)
                 app.win.Render()
 
         def on_move(obj, ev):
             style.OnMouseMove()
-            if style.GetState() != 0:          # rotation / déplacement en cours
+            if style.GetState() != 0 or app.display != "geometry":   # rotation en cours / maillage
                 return
             x, y = iren.GetEventPosition()
-            c = app.pick(x, y)
-            if c != app.hover:
-                app.hover = c
-                app._refresh()
+            if app.hover_at(x, y):
                 app.win.Render()
 
         def on_char(obj, ev):
@@ -488,8 +611,15 @@ class PickApp:
         style.AddObserver("LeftButtonPressEvent", on_press, 1.0)
         style.AddObserver("LeftButtonReleaseEvent", on_release, 1.0)
         style.AddObserver("MouseMoveEvent", on_move, 1.0)
-        style.AddObserver("CharEvent", on_char, 1.0)
+        style.AddObserver("CharEvent", on_char if keys else (lambda o, e: None), 1.0)
         self.win.AddObserver("WindowResizeEvent", on_resize)
+        return style
+
+    def run(self):
+        cc, dm, fc, io, rc, ns = self._mods
+        iren = rc.vtkRenderWindowInteractor()
+        iren.SetRenderWindow(self.win)
+        self.attach(iren)
         iren.Initialize()
         self.win.Render()
         iren.Start()

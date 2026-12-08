@@ -34,6 +34,7 @@ virtuelle) **et VTK** (interface `stepmesher pick`, fourni par `cadquery_vtk`) :
 
 ```bash
 pip install -e .[clean]     # cadquery-ocp 7.8.x (la 8.0 casse l'absorption des faces-lanières)
+pip install -e .[gui]       # PySide6 (Qt) : interface à boutons de `stepmesher pick`
 ```
 
 ## 2. Utilisation
@@ -96,18 +97,25 @@ Code retour : 0 si toutes les pièces sont `OK`, `OK_APPROX` ou `OK_TET`, 1 sino
 ### 2.1 Arêtes imposées par l'utilisateur (`stepmesher pick`)
 
 Pour une pièce composite à lâchers de plis, le maillage automatique ne sait pas quelles lignes
-comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre VTK. `stepmesher pick`
-**seul** (ou suivi d'un dossier) demande d'abord la pièce : fenêtre de choix de fichier
-(tkinter, sinon zenity sous Linux), sinon liste numérotée des STEP du dossier dans le terminal.
+comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre à boutons (Qt, paquet
+`PySide6-Essentials` : `pip install PySide6-Essentials`). `stepmesher pick` **seul** (ou suivi
+d'un dossier) demande d'abord la pièce : fenêtre de choix de fichier (tkinter, sinon zenity sous
+Linux), sinon liste numérotée des STEP du dossier dans le terminal.
 
-| Action | Effet |
+| Panneau de gauche | Effet |
 |---|---|
-| clic gauche (sans glisser) | ajoute / retire l'arête survolée (jaune) |
-| Maj + clic | toute la ligne tangente (arêtes qui se prolongent sans virage > 20°) |
-| `g` / `x` | mode « garder » (vert) / « supprimer » (rouge) |
-| Ctrl+Z / Ctrl+S | annuler / enregistrer |
-| `t` / `r` / `h` | faces transparentes / recadrer / aide |
-| `q` ou Échap | quitter (enregistre si modifié) |
+| **Garder** / **Supprimer** | mode de sélection : arêtes cliquées en vert (à garder) ou en rouge (à supprimer) — touches `G` / `X` |
+| **Ligne entière** | un clic prend toute la ligne tangente (arêtes qui se prolongent sans virage > 20°), comme Maj+clic — touche `L` |
+| **Annuler** / **Tout effacer** / **Enregistrer** | dernier clic / toute la sélection (annulable) / écrit `piece.keep.json` — Ctrl+Z, Ctrl+S |
+| **Dessus** / **Dessous** / **Iso** / **Recentrer** | vues prédéfinies (dessus = normale de la pièce ; dessous = face moule) |
+| **Faces transparentes** | voir les arêtes cachées — touche `T` |
+| **Mailler** / **Arrêter** | enregistre la sélection puis lance `stepmesher mesh` (dossier `piece_maillage/` à côté du STEP) ; journal en direct sous la vue |
+| **Géométrie** / **Maillage** | bascule de l'affichage une fois le maillage fini (éléments hors cibles en rouge) ; statut, nombre d'éléments et jacobien min affichés |
+
+Souris : clic (sans glisser) = ajoute / retire l'arête survolée (jaune), Maj+clic = ligne
+entière, glisser = tourner, molette = zoom, clic milieu = déplacer. Sans PySide6 (ou avec
+`--simple`), l'ancienne fenêtre VTK s'ouvre, pilotée au clavier : `g` / `x` (garder /
+supprimer), Ctrl+Z / Ctrl+S, `t` / `r` / `h` (transparence / recadrer / aide), `q` (quitter).
 
 La sélection est écrite à côté du STEP (`piece.keep.json`, arêtes décrites par leurs points :
 indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automatiquement** :
@@ -127,7 +135,9 @@ indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automat
 
 Le rapport JSON (`edges`) et le journal donnent le détail (lignes retrouvées, imprimées,
 supprimées). Options : `--out` (autre fichier), `--size` (finesse d'affichage),
-`--screenshot img.png` (image sans fenêtre). `[edges] enabled = false` ignore les sélections.
+`--screenshot img.png` (image sans fenêtre), `--simple` (fenêtre VTK sans boutons),
+`--config` (configuration passée au maillage lancé par le bouton). `[edges] enabled = false`
+ignore les sélections.
 
 ## 3. Sorties (par pièce, dans `-o`)
 

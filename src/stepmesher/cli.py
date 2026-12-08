@@ -184,6 +184,16 @@ def cmd_pick(a):
     print(f"lecture de {step.name} ...", flush=True)
     scene = build_scene(step, size=a.size, target_unit=cfg["general"]["occ_target_unit"])
     print(f"{scene.n_faces} faces, {len(scene.curves)} arêtes ({scene.seconds:.1f} s)")
+    if not a.screenshot and not a.simple:
+        from .pick.gui import available, run_gui
+        why = available()
+        if why is None:
+            sel = run_gui(step, scene, out_path=out, config=a.config)
+            n = {act: len(sel.by_action(act)) for act in ("keep", "remove")}
+            print(f"sélection : {n['keep']} arête(s) à garder, {n['remove']} à supprimer -> {out}")
+            return 0
+        print(f"interface à boutons indisponible ({why}) : pip install PySide6-Essentials\n"
+              "-> fenêtre simple (touches : g / x / Maj+clic / Ctrl+Z / Ctrl+S / q)", file=sys.stderr)
     app = PickApp(step, scene, out_path=out, offscreen=bool(a.screenshot))
     if a.screenshot:
         app.set_view()
@@ -249,6 +259,7 @@ def main(argv=None):
     sp.add_argument("--size", type=float, metavar="MM", help="taille des triangles d'affichage")
     sp.add_argument("--show", action="store_true", help="résumer la sélection existante, sans fenêtre")
     sp.add_argument("--screenshot", metavar="PNG", help="capture hors écran, sans interaction")
+    sp.add_argument("--simple", action="store_true", help="fenêtre VTK simple (raccourcis clavier, sans boutons)")
     sp.add_argument("-v", "--verbose", action="store_true")
     sp.set_defaults(fn=cmd_pick)
 

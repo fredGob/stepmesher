@@ -410,3 +410,93 @@ def test_pick_without_file_asks_for_the_step(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_choose_step", lambda start=None, gui=True: None)
     assert cli.main(["pick"]) == 1
     assert "aucune pièce choisie" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------- interface à boutons (Qt)
+
+def test_pick_gui_buttons_and_mesh(plate, tmp_path):
+    """Fenêtre Qt : boutons Garder / Supprimer / Ligne entière / Annuler / Tout effacer, clic réel
+    à la souris, puis « Mailler » et affichage du maillage. Sous-processus (rendu VTK)."""
+    pytest.importorskip("vtkmodules")
+    pytest.importorskip("PySide6")
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("pas d'affichage (lancer sous xvfb-run)")
+    import shutil
+    step = tmp_path / plate.name
+    shutil.copy(plate, step)
+    script = textwrap.dedent(f"""
+        import json, sys, time
+        from pathlib import Path
+        import numpy as np
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from PySide6.QtCore import Qt, QPoint
+        from PySide6.QtTest import QTest
+        from stepmesher.pick.scene import build_scene
+        from stepmesher.pick.gui import build_window
+
+        if __name__ == "__main__":
+            step = Path({str(step)!r})
+            app = QApplication(sys.argv)
+            sc = build_scene(step)
+            w = build_window(step, sc)
+            w.resize(1200, 800)
+            w.show()
+            def pump(t):
+                t0 = time.time()
+                while time.time() - t0 < t:
+                    app.processEvents(); time.sleep(0.02)
+            pump(0.5)
+            w.activateWindow(); QTest.qWaitForWindowActive(w)
+            w.render(); pump(0.3)
+            p = w.pick
+            btn = {{b.text(): b for b in w.findChildren(QPushButton)}}
+            line = sorted(c for c, X in sc.curves.items() if np.allclose(X[:, 0], 97.3) and np.allclose(X[:, 2], 2.0))
+            out = {{}}
+            def click_curve(c):
+                X = sc.curves[c]
+                d = p._to_display(X[len(X) // 2][None])[0]
+                r = w.vtkw.devicePixelRatioF()
+                pos = QPoint(int(d[0] / r), int((p.win.GetSize()[1] - d[1]) / r))
+                QTest.mouseMove(w.vtkw, pos); pump(0.1)
+                QTest.mouseClick(w.vtkw, Qt.LeftButton, Qt.NoModifier, pos); pump(0.2)
+            click_curve(line[0])
+            out["keep"] = {{int(k): v[0] for k, v in p.state.items()}}
+            QTest.mouseClick(btn["Supprimer"], Qt.LeftButton); pump(0.1)
+            out["mode"] = p.mode
+            QTest.mouseClick(btn["Tout effacer"], Qt.LeftButton); pump(0.1)
+            out["cleared"] = len(p.state)
+            QTest.mouseClick(btn["Annuler"], Qt.LeftButton); pump(0.1)
+            out["undo"] = len(p.state)
+            QTest.mouseClick(btn["Garder"], Qt.LeftButton); pump(0.1)
+            QTest.mouseClick(btn["Ligne entière"], Qt.LeftButton); pump(0.1)
+            QTest.mouseClick(btn["Tout effacer"], Qt.LeftButton); pump(0.1)
+            click_curve(line[0])
+            out["chain"] = sorted(int(k) for k, v in p.state.items() if v[0] == "keep")
+            out["line"] = line
+            w.start_mesh()
+            t0 = time.time()
+            while w.proc is not None and time.time() - t0 < 600:
+                pump(0.2)
+            out["result"] = w.l_mesh.text()
+            out["display"] = p.display
+            out["mesh_enabled"] = btn["Maillage"].isEnabled()
+            out["cells"] = int(p.mesh_actor.GetMapper().GetInput().GetNumberOfCells()) if p.mesh_actor else 0
+            QTest.mouseClick(btn["Géométrie"], Qt.LeftButton); pump(0.1)
+            out["display2"] = p.display
+            w.close(); pump(0.2)
+            print(json.dumps(out))
+    """)
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=900, cwd=tmp_path)
+    if r.returncode != 0:
+        if "could not connect to display" in r.stderr or "xcb" in r.stderr and "plugin" in r.stderr:
+            pytest.skip("Qt ne peut pas ouvrir de fenêtre ici")
+        raise AssertionError(f"code {r.returncode}\n{r.stderr[-2000:]}")      # plantage = échec
+    d = json.loads(r.stdout.strip().splitlines()[-1])
+    assert list(d["keep"].values()) == ["keep"]
+    assert d["mode"] == "remove" and d["cleared"] == 0 and d["undo"] == 1
+    assert d["chain"] == d["line"]                                   # Ligne entière : les 2 arêtes
+    assert d["result"].startswith("Statut : OK"), d["result"]
+    assert d["display"] == "mesh" and d["mesh_enabled"] and d["cells"] > 50
+    assert d["display2"] == "geometry"
+    assert sidecar_path(step).exists()                               # sélection enregistrée avant maillage
+    assert (tmp_path / f"{step.stem}_maillage" / f"{step.stem}.inp").exists()
