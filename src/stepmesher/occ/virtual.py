@@ -31,6 +31,8 @@ JOIN_TOL_MIN_MM = 1e-4
 # découpage du contour -> la face reconstruite, pourtant identique, était refusée (« face
 # invalide ») et l'âme restait en maillage libre.
 AREA_EPS = 1e-6
+# sommet du contour au virage plus fort : jamais retiré à la demande de l'utilisateur (vrai coin)
+USER_CORNER_DEG = 30.0
 
 
 def _s(obj, name):
@@ -38,7 +40,7 @@ def _s(obj, name):
 
 
 def merge_slices(match: dict, max_slice_mm: float, tangent_deg: float = 5.0, dev_tol_mm: float = 0.05,
-                 corner_deg: float = 30.0) -> tuple[dict, dict, list[str]]:
+                 corner_deg: float = 30.0, protected: set | None = None) -> tuple[dict, dict, list[str]]:
     """Tranches de peau fusionnées (modèle de maillage seulement).
 
     Tranche = face à une boucle de 4 arêtes dont deux côtés opposés sont courts
@@ -51,7 +53,8 @@ def merge_slices(match: dict, max_slice_mm: float, tangent_deg: float = 5.0, dev
 
     match : {tag: TopoDS_Face}. Renvoie (nouveau match, groupes {tag représentant: [tags]},
     messages). Groupe refusé (laissé tel quel) si le contour fusionné n'a pas 4 côtés, si la
-    surface s'écarte de plus de dev_tol_mm des tranches ou si la face est invalide."""
+    surface s'écarte de plus de dev_tol_mm des tranches ou si la face est invalide.
+    protected : hachages des arêtes gardées par l'utilisateur (jamais fusionnées à travers)."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRep import BRep_Builder
@@ -205,8 +208,11 @@ def merge_slices(match: dict, max_slice_mm: float, tangent_deg: float = 5.0, dev
             x = parent[x]
         return x
     cos_t = np.cos(np.radians(tangent_deg))
+    protected = protected or set()
     for tag, s in slices.items():
         for h in s["cross"]:
+            if h in protected:
+                continue
             for other in edge_faces.get(h, set()) - {tag}:
                 if other not in slices or h not in slices[other]["cross"] or find(other) == find(tag):
                     continue
@@ -416,11 +422,225 @@ def merge_slices(match: dict, max_slice_mm: float, tangent_deg: float = 5.0, dev
     return match, {}, msgs
 
 
+def merge_removed(match: dict, removed: set, dev_tol_mm: float = 0.05, tangent_deg: float = 10.0,
+                  max_check_points: int = 3000) -> tuple[dict, dict, set, list[str]]:
+    """Faces de peau réunies à travers les arêtes INTÉRIEURES que l'utilisateur veut supprimer
+    (modèle de maillage seulement ; lignes de découpe CATIA inutiles, par exemple).
+
+    removed : hachages des arêtes à supprimer. Groupe = faces reliées par ces arêtes (partagées
+    par 2 faces de match), tangentes le long d'elles (< tangent_deg). Face réunie reconstruite sur
+    la surface d'un membre (le plus grand d'abord) dont tous les membres s'écartent de moins de
+    dev_tol_mm ; contours = arêtes d'origine non intérieures reliées par leurs sommets (partage avec
+    les faces voisines conservé). Groupe refusé (message, faces laissées telles quelles) si une
+    arête commune n'est pas à supprimer (ligne sélectionnée en partie), si les faces ne sont pas
+    tangentes, sur des surfaces différentes, ou si la face réunie est invalide / d'aire différente.
+
+    Renvoie (match, groupes {représentant = plus petit numéro: [numéros]}, sommets libérés
+    (hachages des bouts des arêtes supprimées, pour la simplification du contour), messages)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.Bnd import Bnd_Box
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.GeomLProp import GeomLProp_SLProps
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.ShapeFix import ShapeFix_Face
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED, TopAbs_VERTEX, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopTools import TopTools_HSequenceOfShape
+    from OCP.TopoDS import TopoDS
+
+    face_of, edge_of, wire_of = _s(TopoDS, "Face"), _s(TopoDS, "Edge"), _s(TopoDS, "Wire")
+    msgs: list[str] = []
+    if not removed:
+        return match, {}, set(), msgs
+
+    def explore(sh, kind):
+        seen = {}
+        ex = TopExp_Explorer(sh, kind)
+        while ex.More():
+            seen.setdefault(hash(ex.Current()), ex.Current())
+            ex.Next()
+        return list(seen.values())
+
+    def area(f):
+        g = GProp_GProps()
+        _s(BRepGProp, "SurfaceProperties")(f, g, AREA_EPS)
+        return g.Mass()
+
+    def pnt(p):
+        return np.array([p.X(), p.Y(), p.Z()])
+
+    def normal_at(f, p):
+        surf = _s(BRep_Tool, "Surface")(f)
+        pr = GeomAPI_ProjectPointOnSurf(p, surf)
+        if pr.NbPoints() == 0:
+            return None
+        u, v = pr.LowerDistanceParameters()
+        sl = GeomLProp_SLProps(surf, u, v, 1, 1e-9)
+        if not sl.IsNormalDefined():
+            return None
+        n = pnt(sl.Normal())
+        return -n if f.Orientation() == TopAbs_REVERSED else n
+
+    def samples(e, k=5):
+        ad = BRepAdaptor_Curve(edge_of(e))
+        u0, u1 = ad.FirstParameter(), ad.LastParameter()
+        return [ad.Value(u0 + (u1 - u0) * (i + 1) / (k + 1)) for i in range(k)]
+
+    def diag(sh):
+        b = Bnd_Box()
+        _s(BRepBndLib, "Add")(sh, b)
+        x0, y0, z0, x1, y1, z1 = b.Get()
+        return float(np.linalg.norm([x1 - x0, y1 - y0, z1 - z0]))
+
+    def cloud(f):
+        """Nœuds de triangulation de f (au plus max_check_points)."""
+        BRepMesh_IncrementalMesh(f, 0.02, False, 0.3)
+        loc = TopLoc_Location()
+        tri = _s(BRep_Tool, "Triangulation")(f, loc)
+        if tri is None:
+            raise RuntimeError("triangulation")
+        tr = loc.Transformation()
+        idx = range(1, tri.NbNodes() + 1)
+        step = max(1, tri.NbNodes() // max_check_points)
+        return [tri.Node(i).Transformed(tr) for i in idx[::step]]
+
+    edge_faces: dict[int, set] = {}
+    edges: dict[int, object] = {}
+    for tag, f in match.items():
+        for e in explore(f, TopAbs_EDGE):
+            edge_faces.setdefault(hash(e), set()).add(tag)
+            edges.setdefault(hash(e), e)
+    inner_removed = {h for h in removed if len(edge_faces.get(h, ())) == 2}
+    if not inner_removed:
+        return match, {}, set(), msgs
+    # groupes : faces reliées par une arête à supprimer, tangentes le long de celle-ci
+    parent = {t: t for t in match}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    cos_t = np.cos(np.radians(tangent_deg))
+    for h in sorted(inner_removed):
+        a, b = sorted(edge_faces[h])
+        worst = 1.0
+        for p in samples(edges[h]):
+            na, nb = normal_at(match[a], p), normal_at(match[b], p)
+            if na is None or nb is None:
+                worst = -1.0
+                break
+            worst = min(worst, float(na @ nb) / max(np.linalg.norm(na) * np.linalg.norm(nb), 1e-300))
+        if worst < cos_t:
+            msgs.append(f"arête à supprimer entre les faces {a} et {b} conservée : faces non tangentes "
+                        f"({np.degrees(np.arccos(np.clip(worst, -1, 1))):.0f}°)")
+            continue
+        parent[find(b)] = find(a)
+    groups: dict[int, list[int]] = {}
+    for t in match:
+        groups.setdefault(find(t), []).append(t)
+    groups = {min(m): sorted(m) for m in groups.values() if len(m) >= 2}
+    out = dict(match)
+    done: dict[int, list[int]] = {}
+    freed: set[int] = set()
+    for rep, members in groups.items():
+        mset = set(members)
+        internal = {h for h, fs in edge_faces.items() if len(fs & mset) >= 2}
+        try:
+            left = internal - inner_removed
+            if left:
+                raise RuntimeError(f"{len(left)} arête(s) commune(s) non sélectionnée(s) "
+                                   "(choisir la ligne entière : Maj+clic)")
+            bnd = TopTools_HSequenceOfShape()
+            for t in members:
+                for e in explore(match[t], TopAbs_EDGE):
+                    if hash(e) not in internal:
+                        bnd.Append(e)
+            wires = TopTools_HSequenceOfShape()
+            _s(ShapeAnalysis_FreeBounds, "ConnectEdgesToWires")(bnd, 1e-4, True, wires)
+            ws = [wire_of(wires.Value(i)) for i in range(1, wires.Length() + 1)]
+            if not ws:
+                raise RuntimeError("contour")
+            ws.sort(key=diag, reverse=True)
+            outer, inner = ws[0], ws[1:]
+            a_ref = sum(area(match[t]) for t in members)
+            pts = {t: cloud(match[t]) for t in members}
+            nf, dev, why = None, None, []
+            for base in sorted(members, key=lambda t: -area(match[t])):
+                surf = _s(BRep_Tool, "Surface")(match[base])
+                d = 0.0
+                for t in members:
+                    if t == base:
+                        continue
+                    for p in pts[t]:
+                        pr = GeomAPI_ProjectPointOnSurf(p, surf)
+                        d = max(d, pr.LowerDistance() if pr.NbPoints() else np.inf)
+                        if d > dev_tol_mm:
+                            break
+                    if d > dev_tol_mm:
+                        break
+                if d > dev_tol_mm:
+                    why.append(f"surface de {base} : écart > {dev_tol_mm} mm")
+                    continue
+                for w in (outer, wire_of(outer.Reversed())):
+                    mf = BRepBuilderAPI_MakeFace(surf, w, True)
+                    for wi in inner:
+                        mf.Add(wi)
+                    if not mf.IsDone():
+                        why.append(f"MakeFace {mf.Error()}")
+                        continue
+                    fix = ShapeFix_Face(mf.Face())
+                    fix.Perform()
+                    f_ = face_of(fix.Face())
+                    a_ = area(f_)
+                    ok = BRepCheck_Analyzer(f_).IsValid()
+                    if a_ > 0 and ok and abs(a_ - a_ref) <= 2e-3 * a_ref:
+                        nf, dev = f_, d
+                        break
+                    why.append(f"aire {a_:.2f}/{a_ref:.2f} valide={ok}")
+                if nf is not None:
+                    # orientation : celle du membre de base (normale sortante identique)
+                    p = pts[base][len(pts[base]) // 2]
+                    n_new, n_old = normal_at(nf, p), normal_at(match[base], p)
+                    if n_new is not None and n_old is not None and float(n_new @ n_old) < 0:
+                        nf = face_of(nf.Reversed())
+                    break
+            if nf is None:
+                raise RuntimeError("face réunie impossible : " + " ; ".join(why[-3:]))
+            keep = {hash(e) for t in members for e in explore(match[t], TopAbs_EDGE)} - internal
+            got = {hash(e) for e in explore(nf, TopAbs_EDGE)}
+            if got != keep:
+                raise RuntimeError("arêtes du contour recréées (partage avec les faces voisines perdu)")
+            for t in members:
+                out.pop(t, None)
+            out[rep] = nf
+            done[rep] = members
+            for h in internal:
+                for v in explore(edges[h], TopAbs_VERTEX):
+                    freed.add(hash(v))
+            msgs.append(f"faces {members} réunies à travers {len(internal)} arête(s) supprimée(s) "
+                        f"(écart {dev:.3f} mm)")
+        except Exception as e:  # noqa: BLE001
+            msgs.append(f"faces {members} : arêtes à supprimer conservées ({e})")
+    return out, done, freed, msgs
+
+
 def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_edge_mm: float = 3.0,
-                       max_turn_deg: float = 15.0, max_slice_mm: float = 0.0, slice_dev_mm: float = 0.05) -> dict:
+                       max_turn_deg: float = 15.0, max_slice_mm: float = 0.0, slice_dev_mm: float = 0.05,
+                       protected_pts=(), removed_pts=()) -> dict:
     """ref_faces : [dict(tag, centre, area)] des faces de peau (numérotation gmsh de brep_in).
     Écrit un BREP (compound des seules faces de peau, contours simplifiés) dans out_path.
     max_slice_mm > 0 : tranches étroites tangentes fusionnées d'abord (merge_slices).
+    protected_pts : milieux des courbes GARDÉES par l'utilisateur (jamais concaténées ni fusionnées) ;
+    removed_pts : milieux des courbes à SUPPRIMER (sommets du contour retirés, faces fusionnées).
     Renvoie dict(status = done | unchanged | error, faces = {tag: courbes fusionnées},
     groups = {tag représentant: [tags des tranches fusionnées]}, messages)."""
     try:
@@ -488,6 +708,37 @@ def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_e
                 np.linalg.norm(props[best][1] - c) > 1e-4 * (1.0 + np.linalg.norm(c)):
             return dict(status="error", faces={}, messages=[f"face {rf['tag']} introuvable dans le BREP"])
         match[int(rf["tag"])] = occ_faces[best]
+    # arêtes de l'utilisateur, retrouvées par le milieu (même géométrie que le modèle gmsh)
+    def mid_of(e):
+        ad = BRepAdaptor_Curve(e)
+        p = ad.Value(0.5 * (ad.FirstParameter() + ad.LastParameter()))
+        return np.array([p.X(), p.Y(), p.Z()])
+
+    def edge_set(pts):
+        if not len(pts):
+            return set()
+        P = np.asarray(pts, float).reshape(-1, 3)
+        out = set()
+        for f in match.values():
+            for e in explore(f, TopAbs_EDGE):
+                d = np.linalg.norm(P - mid_of(edge_of(e)), axis=1).min()
+                if d < 1e-3 * (1.0 + np.abs(P).max() * 1e-3):
+                    out.add(hash(e))
+        return out
+
+    protected = edge_set(protected_pts)
+    removed = edge_set(removed_pts) - protected
+    msgs: list[str] = []
+    # arêtes intérieures à supprimer : faces réunies d'abord (leurs sommets libérés sur le contour
+    # passent ensuite par la simplification ci-dessous)
+    user_groups, freed = {}, set()
+    if removed:
+        try:
+            match, user_groups, freed, m = merge_removed(match, removed, dev_tol_mm=slice_dev_mm)
+            msgs += m
+        except Exception as e:  # noqa: BLE001
+            user_groups, freed = {}, set()
+            msgs.append(f"arêtes à supprimer : {type(e).__name__}: {e}")
     # arêtes et sommets -> faces de peau qui les utilisent
     edge_faces: dict[int, set] = {}
     vert_faces: dict[int, set] = {}
@@ -519,7 +770,7 @@ def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_e
             bs.Reverse()
         return bs
 
-    new_faces, report, msgs = {}, {}, []
+    new_faces, report = {}, {}
     for tag, face in match.items():
         ff = face_of(face.Oriented(TopAbs_FORWARD))
         outer = _s(BRepTools, "OuterWire")(ff)
@@ -539,10 +790,21 @@ def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_e
             j = (k + 1) % n
             v = seq[j][2]
             turn = float(np.degrees(np.arccos(np.clip(T[k][1] @ T[j][0], -1.0, 1.0))))
-            soft.append(vert_faces.get(hash(v), set()) == {tag}
-                        and edge_faces.get(hash(seq[k][0]), set()) == {tag}
-                        and edge_faces.get(hash(seq[j][0]), set()) == {tag}
-                        and turn < max_turn_deg and min(L[k], L[j]) < max_edge_mm)
+            hk, hj = hash(seq[k][0]), hash(seq[j][0])
+            free = (vert_faces.get(hash(v), set()) == {tag}
+                    and edge_faces.get(hk, set()) == {tag}
+                    and edge_faces.get(hj, set()) == {tag}
+                    and hk not in protected and hj not in protected)
+            auto = turn < max_turn_deg and min(L[k], L[j]) < max_edge_mm
+            user = hk in removed or hj in removed or hash(v) in freed
+            if free and user and not auto and turn >= USER_CORNER_DEG:
+                # vrai coin : le retirer ferait couper le coin par le maillage
+                if hk in removed or hj in removed:
+                    p = _s(BRep_Tool, "Pnt")(vertex_of(v))
+                    msgs.append(f"face {tag} : sommet ({p.X():.1f}, {p.Y():.1f}, {p.Z():.1f}) conservé, "
+                                f"coin de {turn:.0f}° malgré l'arête à supprimer")
+                user = False
+            soft.append(free and (auto or user))
         if not any(soft) or all(soft):
             continue
         # chaînes d'arêtes reliées par des sommets parasites (parcours circulaire depuis un sommet dur)
@@ -610,13 +872,21 @@ def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_e
     groups = {}
     if max_slice_mm > 0:
         try:
-            match, groups, m = merge_slices(match, max_slice_mm, dev_tol_mm=slice_dev_mm)
+            match, groups, m = merge_slices(match, max_slice_mm, dev_tol_mm=slice_dev_mm,
+                                            protected=edge_set(protected_pts))
             msgs += m
         except Exception as e:  # noqa: BLE001
             groups = {}
             msgs.append(f"fusion des tranches : {type(e).__name__}: {e}")
+    # groupes composés : une face réunie (arêtes supprimées) peut ensuite entrer dans une fusion de tranches
+    for rep, members in list(groups.items()):
+        groups[rep] = sorted({t for m in members for t in user_groups.get(m, [m])})
+    in_slices = {t for m in groups.values() for t in m}
+    for rep, members in user_groups.items():
+        if rep not in in_slices:
+            groups[rep] = list(members)
     if not new_faces and not groups:
-        return dict(status="unchanged", faces={}, groups={}, messages=msgs)
+        return dict(status="unchanged", faces={}, groups={}, user_groups={}, messages=msgs)
     comp_ = TopoDS_Compound()
     b = BRep_Builder()
     b.MakeCompound(comp_)
@@ -624,7 +894,8 @@ def build_virtual_skin(brep_in: str, ref_faces: list[dict], out_path: str, max_e
         b.Add(comp_, f)
     _s(BRepTools, "Write")(comp_, str(out_path))
     return dict(status="done", faces={int(k): v for k, v in report.items()},
-                groups={int(k): [int(t) for t in v] for k, v in groups.items()}, messages=msgs)
+                groups={int(k): [int(t) for t in v] for k, v in groups.items()},
+                user_groups={int(k): [int(t) for t in v] for k, v in user_groups.items()}, messages=msgs)
 
 
 def skin_maps(skin_brep: str, ref_faces: list[dict], old_curves: dict, tol: float, groups: dict | None = None) -> dict:

@@ -29,12 +29,31 @@ Sous Linux, le module `gmsh` de pip a besoin de quelques bibliothèques système
 sudo apt-get install libglu1-mesa libxft2 libxinerama1 libxcursor1 libfontconfig1 libxrender1
 ```
 
+Kernel OpenCASCADE (module OCP : nettoyage du STEP, projection des arêtes choisies, topologie
+virtuelle) **et VTK** (interface `stepmesher pick`, fourni par `cadquery_vtk`) :
+
+```bash
+pip install -e .[clean]     # cadquery-ocp 7.8.x (la 8.0 casse l'absorption des faces-lanières)
+```
+
+`stepmesher pick` s'ouvre dans le navigateur (serveur local Flask, installé avec stepmesher ; avec
+`pip install -e . --no-deps` : `pip install flask`). La bibliothèque d'affichage vtk.js (2,5 Mo,
+licence BSD) est **livrée avec stepmesher** (`src/stepmesher/web/vendor/`) : aucun accès réseau. Si
+elle manquait, le navigateur la chargerait depuis cdn.jsdelivr.net (il passe le proxy du poste,
+Python non) ; `STEPMESHER_VTKJS` = chemin d'une autre copie.
+
 ## 2. Utilisation
 
 ```bash
 # mailler un fichier, plusieurs fichiers ou un dossier (récursif avec -r)
 stepmesher mesh piece.stp -o out/
 stepmesher mesh stps_test/ -o out/ -r
+
+# choisir à la souris la face source, les arêtes à garder / supprimer et les faces régulières, mailler (§ 2.1)
+stepmesher pick piece.stp            # navigateur ; écrit piece.keep.json, lu ensuite par `mesh`
+
+# imposer le type d'éléments (défaut auto : règles de famille)
+stepmesher mesh piece.stp -o out/ --elements sc8r
 
 # analyse seule : épaisseurs, paliers, peaux, plis, trous, temps
 stepmesher inspect piece.stp
@@ -82,6 +101,67 @@ les inclure. Les noms `*PART` dupliques sont copies dans `<master>_includes/` av
 un nom unique en mode include, sans modifier les fichiers sources.
 
 Code retour : 0 si toutes les pièces sont `OK`, `OK_APPROX` ou `OK_TET`, 1 sinon.
+
+### 2.1 Arêtes et faces imposées par l'utilisateur (`stepmesher pick`)
+
+Pour une pièce composite à lâchers de plis, le maillage automatique ne sait pas quelles lignes
+comptent, ni quelles faces doivent être en rangées régulières. `stepmesher pick piece.stp` ouvre
+l'application dans le navigateur (`http://127.0.0.1:8770/`, serveur local : rien ne sort de la
+machine ; Ctrl+C dans la console pour l'arrêter). Même présentation que les applications de
+fe_solver : déroulé d'étapes en haut, panneau à gauche, vue 3D à droite. `stepmesher pick` **seul**
+ouvre l'application sans pièce : bouton « Choisir un fichier STEP » (fenêtre de choix du poste) ou
+chemin collé.
+
+| Étape | Effet |
+|---|---|
+| **Pièce** | fichier, dossier, nombre de faces / arêtes ; ouvrir une autre pièce |
+| **Face source** | un clic sur une face (sarcelle) : **tout le côté qui la porte** devient la face source — maillée en quads puis balayée selon la normale jusqu'à l'autre peau (1 SC8R dans l'épaisseur, nœuds 1-4 sur la source) ; **Automatique** = choix du mailleur (épaisseur variable : peau la moins découpée ; sinon peau intérieure) |
+| **Arêtes** | mode **À garder** (vert) / **À supprimer** (rouge), **Ligne entière** (arêtes tangentes prolongées, virage < 20° ; ou Maj+clic), **Annuler** (Ctrl+Z), **Tout effacer** ; touches `G` / `X` |
+| **Faces régulières** | un clic ajoute / retire une face (bleu) : maillée en **rangées régulières**, 4 coins trouvés automatiquement (plus forts angles du contour) |
+| **Maillage** | éléments **SC8R** (défaut) / **Auto** / **Tétra C3D10**, **Mailler** / **Arrêter**, journal en direct ; sortie dans `piece_maillage/` à côté du STEP |
+| **Résultat** | statut, éléments, jacobien min, % hors cibles, faces régulières obtenues / demandées (et raison de chaque refus), fichiers, **Ouvrir le dossier** ; bascule **Géométrie** / **Maillage** (éléments hors cibles en rouge) |
+
+Vue : Iso / Dessus / Dessous (dessus = normale de la pièce ; dessous = face moule) / Recentrer /
+Transparence ; glisser = tourner, molette = zoom, Maj+glisser = déplacer. La sélection est
+enregistrée à chaque changement (« sélection enregistrée » sous le nom). `--simple` ouvre
+l'ancienne fenêtre VTK pilotée au clavier : `g` / `x` (garder / supprimer), Ctrl+Z / Ctrl+S,
+`t` / `r` / `h` (transparence / recadrer / aide), `q` (quitter).
+
+La sélection est écrite à côté du STEP (`piece.keep.json`, arêtes et faces décrites par leurs
+points : indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automatiquement**.
+Une sélection vaut demande de SC8R : une pièce d'une famille maillée en tétra direct (non plane)
+est alors maillée en SC8R. Sans sélection, si le tétra direct échoue sur une pièce à deux peaux,
+le SC8R est tenté ensuite (le maillage tétra raté est gardé sous `piece.tet.FAILED.inp`).
+
+- **face source** : le côté (peau) qui porte la face cliquée devient la peau de référence, au
+  lieu du choix automatique ; la face d'un chant est refusée (journal). Le rapport le dit
+  (`analysis.reference_reason` : « peau choisie par l'utilisateur (face source) »), la page de
+  résultat aussi (« Côté source ») ;
+- **face régulière** : retrouvée par ses points (une face de la peau opposée est reportée sur la
+  peau de référence en vis-à-vis) ; ses 4 coins sont les plus forts virages du contour, ses
+  côtés opposés reçoivent le même nombre de segments (pair), en accord avec les faces voisines en
+  rangées. Refus motivé dans le journal et la page de résultat sinon (pas 4 coins nets, nombres
+  de segments incompatibles avec les voisines, face libérée par la recette) : la face est alors
+  maillée en libre ;
+
+- **arête à garder** (ligne de lâcher sur la peau de dessus) : projetée selon la normale sur la
+  peau d'en face (face moule) et imprimée dans le STEP (découpe OCP, solide contrôlé : validité,
+  aires inchangées) ; le maillage porte alors une rangée de nœuds sur la ligne, des deux côtés.
+  Les lignes gardées ne sont jamais fusionnées par la topologie virtuelle ni déplacées par la
+  relaxation du contour. Une **bande fermée entre deux lignes arrondies** (rampe ou palier entre
+  deux boucles de lâcher) est coupée en deux, de part en part, pour être maillée en **rangées
+  régulières** (`[edges] band_cuts`) ; une bande à coins vifs (cadre) ou de largeur trop
+  variable reste en maillage libre (déjà en rangées pour un cadre) ;
+- **arête à supprimer** : retirée du seul modèle de maillage de la peau de référence — arête du
+  contour : son sommet n'impose plus de nœud (sauf vrai coin > 30°) ; arête intérieure entre
+  deux faces tangentes de même surface (écart < 0,05 mm) : les deux faces sont réunies. Refus
+  motivé dans le journal sinon (faces non tangentes, ligne sélectionnée en partie).
+
+Le rapport JSON (`edges`) et le journal donnent le détail (lignes retrouvées, imprimées,
+supprimées, faces régulières, face source). Options : `--out` (autre fichier), `--size` (finesse
+d'affichage), `--port` (défaut 8770, ou le suivant libre), `--no-browser`, `--screenshot img.png`
+(image sans fenêtre), `--simple` (fenêtre VTK au clavier), `--config` (configuration passée au
+maillage lancé par le bouton). `[edges] enabled = false` ignore les sélections.
 
 ## 3. Sorties (par pièce, dans `-o`)
 
@@ -269,6 +349,8 @@ si au moins une régression. À lancer après toute modification du mailleur.
 | `quality.soft_violation_min_count` | 5 | nombre d'éléments hors cible toujours toléré (petits maillages) |
 | `tet.order` | 2 | 2 = C3D10, 1 = C3D4 |
 | `general.attempt_timeout_s` / `part_time_budget_s` | 600 / 2400 | délais |
+| `edges.enabled` / `imprint` | true / true | lecture de `piece.keep.json` / projection des arêtes gardées |
+| `edges.match_tol_mm` / `coincident_tol_mm` | 0,05 / 0,3 | correspondance des arêtes / ligne déjà présente en face |
 
 ## 9. Tests et résultats
 

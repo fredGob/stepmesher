@@ -13,13 +13,14 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "tomli>=2.0; python_version < '3.11'",
+    "flask>=2.2",                   # `stepmesher pick` : application locale dans le navigateur
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-clean = ["cadquery-ocp>=7.8"]   # kernel OpenCASCADE (module OCP) : nettoyage géométrique du STEP
-                                # avant maillage (ShapeFix_Wireframe). Optionnel : sans lui, le
-                                # nettoyage OCP est simplement désactivé (géométrie brute conservée).
+clean = ["cadquery-ocp>=7.8,<7.9"]   # kernel OpenCASCADE (module OCP) + VTK (cadquery_vtk, `stepmesher pick`)
+                                # nettoyage du STEP, projection des arêtes choisies. Optionnel : sans lui,
+                                # nettoyage désactivé (géométrie brute conservée). 8.0 : absorb_strips cassé.
 
 [project.scripts]
 stepmesher = "stepmesher.cli:main"
@@ -28,7 +29,7 @@ stepmesher = "stepmesher.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stepmesher = ["default.toml"]
+stepmesher = ["default.toml", "web/static/*", "web/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

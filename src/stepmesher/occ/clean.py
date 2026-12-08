@@ -11,6 +11,7 @@ Le module est optionnel : si OCP n'est pas installe, `clean_step` renvoie l'etat
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -354,5 +355,219 @@ def clean_step_job(src: str, out_path: str, out_json: str, **kw) -> None:
     BRepAlgoAPI_Defeaturing peut durer plusieurs minutes (part_018 upper : 334 s)."""
     import json
     r = clean_step(src, out_path, **kw)
+    Path(out_json).write_text(json.dumps(dict(status=r.status, path=r.path, messages=r.messages,
+                                              stats=r.stats), default=str))
+
+
+def absorb_strips(src, out_path, max_width: float = 0.6, tangent_deg: float = 3.0,
+                  max_volume_change: float = 1e-3, max_iter: int = 50, micro_edge_mm: float = 1.0) -> CleanResult:
+    """Supprime les faces-lanières (largeur moyenne 2A/P < max_width, longueur > 5 x largeur)
+    en les absorbant dans leur voisine TANGENTE : une seule face, sur la surface de la voisine,
+    bordée par les arêtes des deux faces hors arête commune ; les autres faces sont intactes.
+
+    Cas type (ferrures V5311419700000) : plat de 0,46 mm x 30 mm tangent à un congé R4 d'un côté,
+    pli de 22° de l'autre -> bande de tétras minuscules. Écart de forme ~ w²/2R (0,026 mm).
+    `BRepAlgoAPI_Defeaturing` et `ShapeFix_FixSmallFace` n'y font rien ; `UnifySameDomain` sur
+    toute la forme casse des faces voisines (aires négatives).
+    stats["micro_vertices"] : sommets CAO des arêtes < micro_edge_mm et des faces étroites
+    restantes (tétras qui s'y appuient = imposés par la géométrie)."""
+    src = str(src)
+    try:
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepLProp import BRepLProp_SLProps
+        from OCP.BRepTools import BRepTools_ReShape
+        from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+        from OCP.GProp import GProp_GProps
+        from OCP.IFSelect import IFSelect_RetDone
+        from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+        from OCP.ShapeFix import ShapeFix_Face
+        from OCP.STEPControl import STEPControl_Reader
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED, TopAbs_SOLID
+        from OCP.TopExp import TopExp, TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        from OCP.TopTools import (TopTools_HSequenceOfShape, TopTools_IndexedDataMapOfShapeListOfShape,
+                                  TopTools_IndexedMapOfShape)
+    except Exception as e:  # noqa: BLE001
+        return CleanResult("unavailable", src, [f"OCP indisponible ({type(e).__name__})"])
+
+    def _s(obj, name):
+        return getattr(obj, name + "_s") if hasattr(obj, name + "_s") else getattr(obj, name)
+
+    face_of, edge_of, wire_of = _s(TopoDS, "Face"), _s(TopoDS, "Edge"), _s(TopoDS, "Wire")
+
+    def props(sh, kind):
+        g = GProp_GProps()
+        _s(BRepGProp, {"v": "VolumeProperties", "s": "SurfaceProperties", "l": "LinearProperties"}[kind])(sh, g)
+        return g.Mass()
+
+    def items(sh, kind):
+        m = TopTools_IndexedMapOfShape()
+        _s(TopExp, "MapShapes")(sh, kind, m)
+        return [m.FindKey(i) for i in range(1, m.Extent() + 1)]
+
+    def edges(f):
+        out, ex = [], TopExp_Explorer(f, TopAbs_EDGE)
+        while ex.More():
+            out.append(edge_of(ex.Current()))
+            ex.Next()
+        return out
+
+    def normal(f, p):
+        u, v = GeomAPI_ProjectPointOnSurf(p, _s(BRep_Tool, "Surface")(f)).LowerDistanceParameters()
+        n = BRepLProp_SLProps(BRepAdaptor_Surface(f), u, v, 1, 1e-6).Normal()
+        if f.Orientation() == TopAbs_REVERSED:
+            n.Reverse()
+        return n
+
+    def strips(sh):
+        out = []
+        for fs in items(sh, TopAbs_FACE):
+            f = face_of(fs)
+            es = edges(f)
+            if any(_s(BRep_Tool, "Degenerated")(e) for e in es):
+                continue
+            A, P = props(f, "s"), sum(props(e, "l") for e in es)
+            w = 2 * A / max(P, 1e-12)
+            if 0 < w < max_width and P / 2 > 5 * w:
+                out.append((f, w, P / 2))
+        return out
+
+    def tangent_neighbour(sh, S):
+        e2f = TopTools_IndexedDataMapOfShapeListOfShape()
+        _s(TopExp, "MapShapesAndAncestors")(sh, TopAbs_EDGE, TopAbs_FACE, e2f)
+        es = edges(S)
+        lmax = max(props(e, "l") for e in es)
+        best = None
+        for e in es:
+            if props(e, "l") < 0.5 * lmax:
+                continue
+            c = BRepAdaptor_Curve(e)
+            ts = [c.FirstParameter() + k * (c.LastParameter() - c.FirstParameter()) / 4 for k in (1, 2, 3)]
+            for g in e2f.FindFromKey(e):
+                N = face_of(g)
+                if N.IsSame(S):
+                    continue
+                ang = max(normal(S, c.Value(t)).Angle(normal(N, c.Value(t))) for t in ts)
+                if math.degrees(ang) < tangent_deg and (best is None or props(N, "s") > props(best, "s")):
+                    best = N
+        return best
+
+    def absorb(sh, S, N):
+        eN, eS = edges(N.Oriented(TopAbs_FORWARD)), edges(S.Oriented(TopAbs_FORWARD))
+        shared = [e for e in eN if any(e.IsSame(x) for x in eS)]
+        seq = TopTools_HSequenceOfShape()
+        for e in eN + eS:
+            if not any(e.IsSame(x) for x in shared):
+                seq.Append(e)
+        wires = TopTools_HSequenceOfShape()
+        _s(ShapeAnalysis_FreeBounds, "ConnectEdgesToWires")(seq, 1e-4, False, wires)
+        if not shared or wires.Length() != 1:
+            return None
+        surf = _s(BRep_Tool, "Surface")(N)
+        target = props(N, "s") + props(S, "s")
+        w0 = wire_of(wires.Value(1))
+        # sens du contour indéterminé sur une surface périodique : celui qui donne l'aire attendue
+        for w in (w0, wire_of(w0.Reversed())):
+            mf = BRepBuilderAPI_MakeFace(surf, w, True)
+            if not mf.IsDone():
+                continue
+            sf = ShapeFix_Face(mf.Face())
+            sf.SetPrecision(1e-3)
+            sf.SetMaxTolerance(0.1)
+            sf.FixOrientationMode = 0
+            sf.Perform()
+            F = sf.Face()
+            if abs(props(F, "s") - target) < 0.02 * target:
+                rs = BRepTools_ReShape()
+                rs.Replace(N, F.Oriented(N.Orientation()))
+                rs.Remove(S)
+                return rs.Apply(sh)
+        return None
+
+    def faces_ok(sh):
+        ex = TopExp_Explorer(sh, TopAbs_FACE)
+        while ex.More():
+            if props(ex.Current(), "s") <= 0:
+                return False
+            ex.Next()
+        return True
+
+    def micro_vertices(sh):
+        from OCP.TopAbs import TopAbs_VERTEX
+        pts = {}
+        smalls = [e for e in items(sh, TopAbs_EDGE)
+                  if not _s(BRep_Tool, "Degenerated")(edge_of(e)) and props(e, "l") < micro_edge_mm]
+        for fs in items(sh, TopAbs_FACE):
+            es = edges(face_of(fs))
+            if 2 * props(fs, "s") / max(sum(props(e, "l") for e in es), 1e-12) < max_width:
+                smalls.append(fs)
+        for s in smalls:
+            for v in items(s, TopAbs_VERTEX):
+                p = _s(BRep_Tool, "Pnt")(_s(TopoDS, "Vertex")(v))
+                pts[(round(p.X(), 4), round(p.Y(), 4), round(p.Z(), 4))] = [p.X(), p.Y(), p.Z()]
+        return list(pts.values())
+
+    try:
+        r = STEPControl_Reader()
+        if r.ReadFile(src) != IFSelect_RetDone:
+            return CleanResult("error", src, ["lecture STEP echouee"])
+        r.TransferRoots()
+        shape = r.OneShape()
+    except Exception as e:  # noqa: BLE001
+        return CleanResult("error", src, [f"lecture OCP : {type(e).__name__}"])
+    v0, n_sol = props(shape, "v"), len(items(shape, TopAbs_SOLID))
+    if n_sol == 0:
+        return CleanResult("unchanged", src, ["aucun solide"])
+    found = strips(shape)
+    done, failed, tried = [], 0, set()
+    for _ in range(max_iter):
+        progress = False
+        for S, w, L in strips(shape):
+            key = (round(w, 3), round(L, 2))
+            if key in tried:
+                continue
+            tried.add(key)
+            N = tangent_neighbour(shape, S)
+            if N is None:
+                failed += 1
+                continue
+            try:
+                # copie : MakeFace / ShapeFix modifient en place les arêtes partagées
+                cp = BRepBuilderAPI_Copy(shape, True, False)
+                new = absorb(cp.Shape(), face_of(cp.ModifiedShape(S)), face_of(cp.ModifiedShape(N)))
+            except Exception:  # noqa: BLE001
+                new = None
+            if new is None or len(items(new, TopAbs_SOLID)) != n_sol or not faces_ok(new) \
+                    or abs(props(new, "v") - v0) > max_volume_change * abs(v0) \
+                    or not BRepCheck_Analyzer(new).IsValid():
+                failed += 1
+                continue
+            shape, progress = new, True
+            done.append(f"{w:.2f} x {L:.1f} mm")
+            break
+        if not progress:
+            break
+    stats = dict(strips_found=len(found), strips_absorbed=len(done), strips_failed=failed,
+                 dv_rel=abs(props(shape, "v") - v0) / max(abs(v0), 1e-30))
+    try:
+        stats["micro_vertices"] = micro_vertices(shape)
+    except Exception:  # noqa: BLE001
+        stats["micro_vertices"] = []
+    if not done:
+        return CleanResult("unchanged", src, [f"lanieres < {max_width} mm : {len(found)} trouvee(s), aucune absorbee"]
+                           if found else [], stats)
+    return _write(shape, out_path, src, [f"lanieres < {max_width} mm absorbees dans leur voisine tangente : "
+                                         f"{len(done)}/{len(found)} ({', '.join(done)}), dV/V = {stats['dv_rel']:.1e}"],
+                  stats)
+
+
+def absorb_strips_job(src: str, out_path: str, out_json: str, **kw) -> None:
+    """absorb_strips en sous-processus (OCP chargé hors du processus principal)."""
+    import json
+    r = absorb_strips(src, out_path, **kw)
     Path(out_json).write_text(json.dumps(dict(status=r.status, path=r.path, messages=r.messages,
                                               stats=r.stats), default=str))

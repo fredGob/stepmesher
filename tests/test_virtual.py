@@ -149,3 +149,51 @@ def test_tranches_fusionnees(tmp_path):
         assert sum(n == 2 for n in cnt.values()) == 2                  # x = 40 et x = 44
     finally:
         gmsh.finalize()
+
+
+def test_arete_interieure_supprimee_faces_reunies(tmp_path):
+    """Arête commune x = 100 désignée « à supprimer » : les deux rectangles ne font plus qu'une
+    face ; ses bouts (sommets du contour libérés) et le sommet parasite disparaissent aussi."""
+    try:
+        info, old, cur, fa = _two_faces(tmp_path / "in.brep")
+        fb = next(d["tag"] for d in info if d["tag"] != fa)
+        r = build_virtual_skin(str(tmp_path / "in.brep"), info, str(tmp_path / "skin.brep"), 3.0, 15.0,
+                               removed_pts=[(100.0, 15.0, 0.0)])
+        assert r["status"] == "done", r["messages"]
+        assert r["user_groups"] == {min(fa, fb): sorted([fa, fb])}
+        assert r["groups"] == r["user_groups"]
+        assert any("réunies" in m for m in r["messages"])
+        m = skin_maps(str(tmp_path / "skin.brep"), info, old, tol=0.05, groups=r["groups"])
+        gmsh.model.add("check")
+        gmsh.model.occ.importShapes(str(tmp_path / "skin.brep"))
+        gmsh.model.occ.synchronize()
+        faces = gmsh.model.getEntities(2)
+        assert len(faces) == 1 and gmsh.model.occ.getMass(2, faces[0][1]) == pytest.approx(6000.0, rel=1e-6)
+        assert len(gmsh.model.getBoundary(faces, oriented=False)) == 4      # rectangle 200 x 30
+        assert cur["shared"] not in m["curve_map"]                            # intérieure : disparue
+        assert set(m["curve_map"]) == set(old) - {cur["shared"]}
+    finally:
+        gmsh.finalize()
+
+
+def test_arete_a_supprimer_entre_faces_non_tangentes_conservee(tmp_path):
+    """Pli vif à 90° : réunir les deux faces changerait la géométrie -> refus motivé."""
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        p = [occ.addPoint(*xyz) for xyz in [(0, 0, 0), (100, 0, 0), (100, 30, 0), (0, 30, 0),
+                                              (100, 0, 50), (100, 30, 50)]]
+        l = [occ.addLine(p[0], p[1]), occ.addLine(p[1], p[2]), occ.addLine(p[2], p[3]), occ.addLine(p[3], p[0]),
+             occ.addLine(p[1], p[4]), occ.addLine(p[4], p[5]), occ.addLine(p[5], p[2])]
+        fa = occ.addPlaneSurface([occ.addCurveLoop(l[:4])])
+        fb = occ.addPlaneSurface([occ.addCurveLoop([l[4], l[5], l[6], l[1]])])
+        occ.synchronize()
+        gmsh.write(str(tmp_path / "in.brep"))
+        info = [dict(tag=f, centre=list(occ.getCenterOfMass(2, f)), area=occ.getMass(2, f)) for f in (fa, fb)]
+        r = build_virtual_skin(str(tmp_path / "in.brep"), info, str(tmp_path / "skin.brep"), 3.0, 15.0,
+                               removed_pts=[(100.0, 15.0, 0.0)])
+        assert not r.get("user_groups")
+        assert any("non tangentes" in m for m in r["messages"]), r["messages"]
+    finally:
+        gmsh.finalize()

@@ -43,6 +43,8 @@ def _overrides(a) -> dict:
         ov.setdefault("tet", {})["order"] = a.tet_order
     if getattr(a, "no_tet", False):
         ov.setdefault("tet", {})["enabled"] = False
+    if getattr(a, "elements", None):
+        ov.setdefault("general", {})["elements"] = a.elements
     return ov
 
 
@@ -103,6 +105,112 @@ def cmd_inspect(a):
     return 0
 
 
+def _choose_step(start: Path | None = None, gui: bool = True) -> Path | None:
+    """Pièce STEP choisie quand `stepmesher pick` est lancé sans fichier (ou avec un dossier) :
+    fenêtre de choix (tkinter, sinon zenity), sinon liste numérotée dans le terminal.
+    None si l'utilisateur annule ou s'il n'y a aucun STEP."""
+    import os
+    start = Path(start) if start else Path.cwd()
+    pattern = " ".join(f"*{e}" for e in sorted(STEP_EXT))
+    if gui:
+        try:                                            # Windows, Linux avec python3-tkinter
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            got = filedialog.askopenfilename(title="stepmesher pick : pièce STEP à ouvrir", initialdir=str(start),
+                                             filetypes=[("STEP", pattern), ("Tous les fichiers", "*")])
+            root.destroy()
+            return Path(got) if got else None
+        except Exception:  # noqa: BLE001  (tkinter absent ou pas d'affichage)
+            pass
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            import subprocess
+            try:                                        # Linux GNOME (Fedora)
+                r = subprocess.run(["zenity", "--file-selection", "--title=stepmesher pick : pièce STEP à ouvrir",
+                                    f"--filename={start}/", f"--file-filter=STEP | {pattern}"],
+                                   capture_output=True, text=True)
+                return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+            except FileNotFoundError:
+                pass
+    # terminal : STEP du dossier et de ses sous-dossiers
+    found = sorted(q for q in start.rglob("*") if q.suffix in STEP_EXT and ".work" not in q.parts)[:200]
+    if not found:
+        print(f"aucun fichier STEP dans {start}", file=sys.stderr)
+        return None
+    for k, q in enumerate(found, 1):
+        print(f"{k:4d}  {q.relative_to(start)}")
+    try:
+        rep = input("numéro de la pièce à ouvrir (Entrée = annuler) : ").strip()
+    except EOFError:
+        return None
+    if not rep.isdigit() or not 1 <= int(rep) <= len(found):
+        return None
+    return found[int(rep) - 1]
+
+
+def cmd_pick(a):
+    """Choix des arêtes à garder / supprimer et des faces régulières -> <pièce>.keep.json.
+    Par défaut : application dans le navigateur (serveur local, style fe_solver) ; `--simple` :
+    ancienne fenêtre VTK au clavier."""
+    from .edgesel import EdgeSelection, sidecar_path
+    step = Path(a.file) if a.file and not Path(a.file).is_dir() else None
+    if step is not None and not step.exists():
+        print(f"introuvable : {step}", file=sys.stderr)
+        return 2
+    out = Path(a.out) if a.out else (sidecar_path(step) if step else None)
+    if a.show:
+        if out is None or not out.exists():
+            print(f"aucune sélection : {out}")
+            return 1
+        sel = EdgeSelection.load(out)
+        for act, lab in (("keep", "à garder"), ("remove", "à supprimer")):
+            rs = sel.by_action(act)
+            print(f"{len(rs):4d} arête(s) {lab} ({sum(r.length for r in rs):.1f} mm), "
+                  f"{len({r.chain for r in rs if r.chain >= 0})} ligne(s) entière(s)")
+        print(f"{len(sel.faces):4d} face(s) régulière(s)")
+        print(f"STEP d'origine : {sel.step}  ({sel.created})")
+        return 0
+    if not a.screenshot and not a.simple:
+        try:
+            import flask  # noqa: F401
+        except ImportError:
+            print("Flask introuvable : pip install flask  (interface dans le navigateur)\n"
+                  "-> fenêtre simple (touches : g / x / Maj+clic / Ctrl+Z / Ctrl+S / q)", file=sys.stderr)
+        else:
+            from .web.server import serve
+            return serve(step, keep_path=Path(a.out) if a.out else None, config=a.config, port=a.port,
+                         open_browser=not a.no_browser, size=a.size)
+    # fenêtre VTK simple (ou capture hors écran)
+    if step is None:
+        step = _choose_step(Path(a.file) if a.file else None)
+        if step is None:
+            print("aucune pièce choisie", file=sys.stderr)
+            return 1
+        print(f"pièce : {step}")
+        out = Path(a.out) if a.out else sidecar_path(step)
+    try:
+        from .pick.app import PickApp
+    except ImportError as e:
+        print(f"VTK introuvable ({e}) : pip install vtk (ou cadquery-ocp, qui l'embarque)", file=sys.stderr)
+        return 2
+    from .pick.scene import build_scene
+    cfg = load_config(a.config)
+    print(f"lecture de {step.name} ...", flush=True)
+    scene = build_scene(step, size=a.size, target_unit=cfg["general"]["occ_target_unit"])
+    print(f"{scene.n_faces} faces, {len(scene.curves)} arêtes ({scene.seconds:.1f} s)")
+    app = PickApp(step, scene, out_path=out, offscreen=bool(a.screenshot))
+    if a.screenshot:
+        app.set_view()
+        app.snapshot(a.screenshot)
+        print(f"capture : {a.screenshot}")
+        return 0
+    sel = app.run()
+    n = {act: len(sel.by_action(act)) for act in ("keep", "remove")}
+    print(f"sélection : {n['keep']} arête(s) à garder, {n['remove']} à supprimer -> {out}")
+    return 0
+
+
 def cmd_gen(a):
     from .testdata.synth import generate_all
     for name, p in generate_all(a.directory).items():
@@ -141,6 +249,9 @@ def main(argv=None):
     sm.add_argument("--tet-order", type=int, choices=[1, 2],
                     help="repli tétra : 2 = C3D10 (défaut), 1 = C3D4")
     sm.add_argument("--no-tet", action="store_true", help="désactiver le repli tétraédrique")
+    sm.add_argument("--elements", choices=["auto", "sc8r", "tet"],
+                    help="auto (défaut : selon la famille de pièce), sc8r (essais SC8R même pour une famille "
+                         "tétra direct), tet (tétra direct)")
     sm.set_defaults(fn=cmd_mesh)
 
     si = sub.add_parser("inspect", help="analyse seule : peaux, épaisseurs, plis, trous, temps")
@@ -148,6 +259,20 @@ def main(argv=None):
     common(si)
     si.add_argument("--json", action="store_true")
     si.set_defaults(fn=cmd_inspect)
+
+    sp = sub.add_parser("pick", help="application (navigateur) : arêtes à garder / supprimer, faces régulières, "
+                                     "maillage (piece.keep.json)")
+    sp.add_argument("file", nargs="?", help="pièce STEP (absente : choix du fichier dans l'application)")
+    sp.add_argument("--config", help="fichier TOML surchargeant la configuration par défaut")
+    sp.add_argument("--out", help="fichier de sélection (défaut : <pièce>.keep.json à côté du STEP)")
+    sp.add_argument("--size", type=float, metavar="MM", help="taille des triangles d'affichage")
+    sp.add_argument("--show", action="store_true", help="résumer la sélection existante, sans fenêtre")
+    sp.add_argument("--screenshot", metavar="PNG", help="capture hors écran, sans interaction")
+    sp.add_argument("--simple", action="store_true", help="fenêtre VTK simple (raccourcis clavier, sans boutons)")
+    sp.add_argument("--port", type=int, help="port du serveur local (défaut 8770, ou le suivant libre)")
+    sp.add_argument("--no-browser", action="store_true", help="ne pas ouvrir le navigateur")
+    sp.add_argument("-v", "--verbose", action="store_true")
+    sp.set_defaults(fn=cmd_pick)
 
     sg = sub.add_parser("gen-testdata", help="générer les pièces synthétiques de test")
     sg.add_argument("directory")

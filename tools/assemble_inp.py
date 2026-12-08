@@ -30,6 +30,14 @@ def _part_name(path: Path) -> str:
     raise ValueError(f"aucun *PART trouve dans {path.name}")
 
 
+def _has_part(path: Path) -> bool:
+    try:
+        _part_name(path)
+    except ValueError:
+        return False
+    return True
+
+
 def _copy_with_part_name(source: Path, destination: Path, part_name: str) -> None:
     rewritten = _part_text(source, part_name)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -62,7 +70,8 @@ def collect_inputs(folder: Path, recursive: bool, include_failed: bool, output: 
     ]
 
 
-def write_master(output: Path, inputs: list[Path], flatten: bool) -> None:
+def write_master(output: Path, inputs: list[Path], flatten: bool,
+                 model_inputs: list[Path] | None = None) -> None:
     used_parts: set[str] = set()
     used_instances: set[str] = set()
     lines = [
@@ -95,6 +104,11 @@ def write_master(output: Path, inputs: list[Path], flatten: bool) -> None:
     for instance, part in instances:
         lines.extend([f"*INSTANCE, NAME={instance}, PART={part}", "*END INSTANCE"])
     lines.extend(["*END ASSEMBLY", ""])
+    for path in model_inputs or []:
+        if flatten:
+            lines.extend([path.read_text(encoding="ascii", errors="replace"), ""])
+        else:
+            lines.extend([f"*INCLUDE, INPUT={path.relative_to(output.parent).as_posix()}", ""])
     output.write_text("\n".join(lines), encoding="ascii")
 
 
@@ -119,11 +133,15 @@ def main() -> int:
     output = (args.output or folder / "master.inp").resolve()
     if output.parent != folder and not args.recursive:
         parser.error("le fichier maitre doit etre dans le dossier source sans --recursive")
-    inputs = collect_inputs(folder, args.recursive, args.include_failed, output)
+    candidates = collect_inputs(folder, args.recursive, args.include_failed, output)
+    inputs = [path for path in candidates if _has_part(path)]
+    model_inputs = [path for path in candidates if path not in inputs]
     if not inputs:
-        parser.error("aucun fichier .inp trouve")
-    write_master(output, inputs, args.flatten)
+        parser.error("aucun fichier .inp avec *PART trouve")
+    write_master(output, inputs, args.flatten, model_inputs)
     print(f"{len(inputs)} pieces incluses dans {output}")
+    for path in model_inputs:
+        print(f"  niveau modele (sans *PART) : {path.name}")
     return 0
 
 

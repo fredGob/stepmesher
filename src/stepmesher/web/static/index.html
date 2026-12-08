@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stepmesher</title>
+<link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="static/sm.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="brand-name">stepmesher</span>
+    <span class="brand-project" id="project-label">aucune pièce</span>
+    <div class="brand-tools">
+      <button type="button" class="tool" id="open-other" title="Ouvrir une autre pièce STEP">Ouvrir…</button>
+      <span class="saved" id="saved" title="La sélection est enregistrée à chaque changement"></span>
+    </div>
+  </div>
+  <nav class="rail" aria-label="Étapes">
+    <ol id="rail"></ol>
+  </nav>
+</header>
+
+<main class="work" id="work">
+  <section class="panel" aria-labelledby="step-title">
+    <div class="panel-body" id="step"></div>
+    <footer class="panel-nav">
+      <button type="button" class="ghost" id="prev"></button>
+      <button type="button" class="ghost forward" id="next"></button>
+    </footer>
+  </section>
+
+  <section class="stage" id="stage" aria-label="Vue 3D de la pièce">
+    <div class="view" id="view"></div>
+    <div class="empty" id="empty">
+      <p class="empty-title">Ouvrez la pièce à mailler</p>
+      <p class="empty-text">Un fichier STEP (CATIA V5) : vous choisissez ensuite les arêtes à garder,
+        les faces à mailler en rangées régulières, puis vous lancez le maillage.</p>
+      <button type="button" class="primary" id="empty-open">Choisir un fichier STEP</button>
+      <div class="empty-path">
+        <input type="text" id="empty-path-input" placeholder="ou collez son chemin : C:\…\piece.stp" spellcheck="false">
+        <button type="button" class="secondary" id="empty-path-go">Ouvrir</button>
+      </div>
+    </div>
+    <div class="view-tools left" role="group" aria-label="Affichage" id="display-tools" hidden>
+      <button type="button" data-display="geometry" aria-pressed="true">Géométrie</button>
+      <button type="button" data-display="mesh" aria-pressed="false">Maillage</button>
+    </div>
+    <div class="view-tools" role="group" aria-label="Orientation de la vue">
+      <button type="button" data-view="iso">Iso</button>
+      <button type="button" data-view="top">Dessus</button>
+      <button type="button" data-view="bottom">Dessous</button>
+      <button type="button" data-view="fit">Recentrer</button>
+      <button type="button" id="see-through" aria-pressed="false" title="Faces transparentes : voir les arêtes cachées">Transparence</button>
+    </div>
+    <canvas class="triad" id="triad" aria-hidden="true"></canvas>
+    <div class="legend" id="legend"></div>
+    <div class="tip" id="tip" hidden></div>
+    <div class="busy" id="busy" hidden><span class="busy-bar"></span><span id="busy-text"></span></div>
+    <button type="button" class="run-chip" id="run-chip" hidden title="Afficher le suivi du maillage">
+      <span class="run-chip-dot" aria-hidden="true"></span><span id="run-chip-text"></span>
+    </button>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/vtk.js" onerror="document.body.insertAdjacentHTML('afterbegin', '<div class=&quot;vtk-missing&quot;>Bibliothèque 3D (vtk.js) introuvable : ni copie locale, ni accès à cdn.jsdelivr.net. Voir le message dans la console de <code>stepmesher pick</code>.</div>')"></script>
+<script src="static/scene.js"></script>
+<script src="static/app.js"></script>
+</body>
+</html>

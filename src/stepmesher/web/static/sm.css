@@ -1,0 +1,84 @@
+/* stepmesher pick : ajouts a la feuille de fe_solver.
+   Couleur = role : arete gardee (vert), arete supprimee (rouge), face reguliere (bleu),
+   maillage (orange) ; identiques dans le deroule, le panneau et la vue 3D. */
+:root {
+    --remove: #c0392b;
+    --regular: #2b6cd4;
+    --mesh: #e2561a;
+    --hover: #e2a01a;
+    --source: #12817c;
+}
+
+/* outils sous le nom (repris de fe_solver) */
+.brand-tools { display: flex; gap: 4px; margin: 5px 0 0 -6px; align-items: center; }
+.brand-tools .tool {
+    background: none; border: 1px solid transparent; border-radius: var(--radius);
+    padding: 2px 6px; font-size: 13px; color: var(--ink-2);
+}
+.brand-tools .tool:hover:not(:disabled) { color: var(--ink); background: var(--wash); }
+.brand-project { max-width: 240px; }
+.saved { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.saved.ok::before { content: "✓ "; color: var(--ok); }
+.saved.error { color: var(--danger); }
+
+/* barre d'affichage a gauche (geometrie / maillage) */
+.view-tools.left { right: auto; left: 16px; }
+.view-tools[hidden] { display: none; }
+.view-tools button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.view-tools button:disabled { color: var(--ink-3); cursor: not-allowed; background: none; }
+.run-chip { top: 56px; }
+
+/* ouverture par chemin */
+.empty-path { display: flex; gap: 8px; margin: 18px 0 0; width: min(560px, 100%); }
+.empty-path input, .path-input {
+    flex: 1; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid var(--rule-strong);
+    border-radius: var(--radius); background: var(--paper);
+}
+.empty-path input:focus, .path-input:focus { outline: 0; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+
+/* modes de selection (segmented pleine largeur) */
+.segmented.full { display: flex; width: 100%; }
+.segmented.full button { flex: 1; padding: 8px 10px; }
+.segmented button[data-mode="keep"][aria-pressed="true"] { background: var(--keep); }
+.segmented button[data-mode="remove"][aria-pressed="true"] { background: var(--remove); }
+.segmented button:disabled { color: var(--ink-3); cursor: not-allowed; }
+
+.counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 16px 0 0; }
+.counts > div { background: var(--wash); border-radius: var(--radius); padding: 7px 10px; }
+.counts dt { font-size: 12.5px; color: var(--ink-2); }
+.counts dd { margin: 1px 0 0; font: 500 20px/1.2 var(--font); font-variant-numeric: tabular-nums; }
+.counts .keep dd { color: var(--keep); }
+.counts .remove dd { color: var(--remove); }
+.counts .regular dd { color: var(--regular); }
+.counts .source dd { color: var(--source); }
+.counts.one { grid-template-columns: minmax(0, 1fr); }
+
+kbd {
+    font: 500 12px/1 var(--font-cond); padding: 2px 5px; border-radius: 4px;
+    border: 1px solid var(--rule-strong); border-bottom-width: 2px; background: var(--paper); color: var(--ink-2);
+}
+.keys { list-style: none; padding: 0; margin: 10px 0 0; font-size: 13.5px; color: var(--ink-2); }
+.keys li { padding: 3px 0; }
+
+.chips .chip { --role: var(--regular); }
+.chip .muted { margin-left: 4px; }
+
+/* liste des faces refusees */
+.refused { list-style: none; padding: 0; margin: 6px 0 0; font-size: 13.5px; }
+.refused li { padding: 4px 0; border-bottom: 1px solid var(--rule); }
+.refused b { font-weight: 600; }
+
+.files .open { font-size: 13px; }
+.status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 0; }
+.log.tall { max-height: 46vh; }
+.work.wide .log.tall { max-height: 58vh; }
+.elapsed { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 13.5px; }
+.primary.stop { background: var(--danger); }
+.primary.stop:hover { background: #a23125; }
+code { font: 13px/1.3 var(--font-cond); background: var(--wash); padding: 1px 4px; border-radius: 4px; }
+.check .muted { font-size: 13.5px; }
+
+/* vtk.js introuvable (ni copie locale, ni CDN) */
+.vtk-missing { position: fixed; top: 0; left: 0; right: 0; z-index: 1000; padding: 10px 16px;
+  background: var(--remove, #c0392b); color: #fff; font-size: 14px; }
+.vtk-missing code { color: #fff; background: rgba(255, 255, 255, .18); padding: 1px 5px; border-radius: 3px; }

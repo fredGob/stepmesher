@@ -1,0 +1,4 @@
+stepmesher mesh V5311419700000 -o result_V5311419700000
+
+
+python tools\assemble_inp.py result_echelle -o result_echelle\master_include.inp

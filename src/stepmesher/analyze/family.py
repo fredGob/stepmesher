@@ -12,6 +12,12 @@ def classify_family(dims, t: float, thickness_kind: str, bend_angles, cfg: dict)
     nb = sum(1 for a in bend_angles if a >= cfg["min_bend_deg"])
     if L >= cfg["frame_min_length_mm"]:
         return "frame", f"longueur {L:.0f} mm >= {cfg['frame_min_length_mm']:g}"
+    if thickness_kind == "variable" and nb == 0 and t > 0 and H <= cfg["peau_max_height_t"] * t:
+        # plaque plane à épaisseur variable = composite à lâchers de plis, pas une pièce usinée
+        # (règle de Fred : plaque plane -> SC8R, le reste -> tétra) ; les ferrures usinées de la
+        # campagne echelle ont toutes H >= 9 t (nervures, semelles)
+        return "peau", (f"plaque plane à épaisseur variable (lâchers de plis), hauteur {H:.0f} mm "
+                        f"<= {cfg['peau_max_height_t']:g} t")
     if thickness_kind in ("variable", "massive"):
         if L < cfg["fitting_max_length_mm"]:
             return "fitting", f"usinée (épaisseur {thickness_kind}), longueur {L:.0f} mm"

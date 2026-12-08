@@ -549,12 +549,15 @@ def _rect_sides(f: int, short_len: float, corner_deg: float = 30.0):
     return sides, lens, corners, turns
 
 
-def regular_expected_faces(pa, h0: float, corner_deg: float = 30.0, max_side_ratio: float = 2.0) -> dict:
+def regular_expected_faces(pa, h0: float, corner_deg: float = 30.0, max_side_ratio: float = 2.0,
+                           extra=()) -> dict:
     """Faces de peau qui DEVRAIENT être maillées régulièrement (rangées alignées, aucun nœud
     intérieur à 3 ou 5 éléments) : une seule boucle, 4 coins réels, côtés opposés de
     longueurs voisines (rapport <= max_side_ratio) -> patte, lanière, pli, rectangle.
-    Renvoie {face: dict(sides=[...])}."""
+    Renvoie {face: dict(sides=[...])}. extra : faces attendues régulières quoi qu'il en soit
+    (choix de l'utilisateur), si elles ont 4 coins."""
     out = {}
+    extra = {int(f) for f in extra}
     for f in pa.ref_faces:
         try:
             o = face_outline(f, 0.5 * h0, corner_deg)
@@ -563,6 +566,9 @@ def regular_expected_faces(pa, h0: float, corner_deg: float = 30.0, max_side_rat
         if not o or o["corners"] != 4 or len(o["sides"]) != 4:
             continue
         a, b, c, d = o["sides"]
+        if int(f) in extra:
+            out[int(f)] = dict(sides=[round(x, 1) for x in o["sides"]])
+            continue
         if max(a, c) > max_side_ratio * max(min(a, c), 1e-9) or max(b, d) > max_side_ratio * max(min(b, d), 1e-9):
             continue
         out[int(f)] = dict(sides=[round(x, 1) for x in o["sides"]])
@@ -949,7 +955,7 @@ def structured_plan(pa, recipe, h0: float, size_factor: float, fixed: dict,
                     max_bend_angle_deg: float = 30.0, min_bend_size_frac: float = 0.0,
                     angle_floor: bool = False, strips_on: bool = True, patch_max_side: float | None = None,
                     max_width_factor: float = 4.0, min_length_ratio: float = 3.0, min_size_frac: float = 0.35,
-                    max_sweeps: int = 400, seams: list | None = None) -> dict:
+                    max_sweeps: int = 400, seams: list | None = None, user_regular=()) -> dict:
     """Faces structurées (transfini) planifiées ENSEMBLE : plis, lanières, petites faces à 4 côtés.
 
     L'ancien enchaînement face par face (plis, puis lanières, puis petites faces, face ignorée
@@ -965,7 +971,10 @@ def structured_plan(pa, recipe, h0: float, size_factor: float, fixed: dict,
     l'harmonisation n'aboutit pas (l'appelant revient à l'enchaînement face par face).
     seams (seam_chains) : coutures des faces-lanières retirées de la peau, planifiées comme une
     face à deux côtés (les deux chaînes : même total, nombres pairs) sans surface à mailler ;
-    rendues dans out["seams"] (faces des coutures satisfaites)."""
+    rendues dans out["seams"] (faces des coutures satisfaites).
+    user_regular : faces choisies par l'utilisateur (stepmesher pick, « faces régulières »),
+    planifiées EN PREMIER sur leurs 4 coins automatiques, sans limite de taille ; compte rendu
+    dans out["user_regular"] (structurées, refusées avec la raison)."""
     ref = set(pa.ref_faces)
     free = set(getattr(recipe, "free_faces", ()) or ())
     h = h0 * size_factor
@@ -989,6 +998,27 @@ def structured_plan(pa, recipe, h0: float, size_factor: float, fixed: dict,
     for p in plans:                              # génératrices (paire 0-2), arcs (paire 1-3)
         p["target"] = [_even(int(round(max(sum(p["lens"][0]), sum(p["lens"][2])) / h_gen))), p["n_arc"]]
     planned = {p["face"] for p in plans}
+    # faces régulières demandées par l'utilisateur : avant les lanières et petites faces
+    user = sorted({int(f) for f in (user_regular or ())} & ref)
+    user_refused: dict[int, str] = {}
+    for f in user:
+        if f in free:
+            user_refused[f] = "libérée par la recette"
+            continue
+        if f in planned:
+            continue                                 # pli : déjà en rangées
+        try:
+            r = _rect_sides(f, 0.5 * h0)
+        except Exception:  # noqa: BLE001
+            r = None
+        if r is None:
+            user_refused[f] = "pas 4 coins nets (contour à plus de 4 côtés ou plusieurs contours)"
+            continue
+        sides, lens, corners, _ = r
+        tot = [sum(x) for x in lens]
+        tgt = [_even(max(2, int(round(max(tot[k], tot[k + 2]) / h)))) for k in (0, 1)]
+        plans.append(dict(face=f, kind="patch", user=True, sides=sides, lens=lens, corners=corners, target=tgt))
+        planned.add(f)
     if strips_on:
         for f in sorted(ref - planned - free):
             try:
@@ -1131,6 +1161,9 @@ def structured_plan(pa, recipe, h0: float, size_factor: float, fixed: dict,
 
     # ---- 3) application ----
     out = dict(bends=[], strips=[], patches=[], seams=[], dropped=sorted(f for f in set(dropped) if f >= 0))
+    for f in user:
+        if f in dropped:
+            user_refused[f] = "nombres de segments incompatibles avec les faces voisines en rangées"
     key = dict(pli="bends", lanière="strips", patch="patches")
     for p in plans:
         want = {c: cur[c] + 1 for sd in p["sides"] for c in sd}
@@ -1151,6 +1184,10 @@ def structured_plan(pa, recipe, h0: float, size_factor: float, fixed: dict,
             continue
         fixed.update(want)
         out[key[p["kind"]]].append(p["face"])
+    done = set(out["bends"] + out["strips"] + out["patches"])
+    out["user_regular"] = dict(asked=user, structured=[f for f in user if f in done],
+                               refused={f: user_refused.get(f, "transfini refusé par gmsh")
+                                        for f in user if f not in done})
     return out
 
 
@@ -1184,7 +1221,7 @@ def apply_strategy(pa, recipe, h0: float, patches_on: bool = True,
                    max_bend_angle_deg: float = 15.0, min_bend_size_frac: float = 0.0,
                    bend_angle_floor: bool = False, contour_arcs_on: bool = False,
                    large_face_elements: float = 0.0, large_face_alg: int = 6, harmonize: bool = False,
-                   patch_max_frac: float = 8.0, seams: list | None = None) -> dict:
+                   patch_max_frac: float = 8.0, seams: list | None = None, user_regular=()) -> dict:
     s = recipe.strategy
     seams = seams or []
     gmsh.option.setNumber("Mesh.RecombineAll", 1)
@@ -1200,8 +1237,13 @@ def apply_strategy(pa, recipe, h0: float, patches_on: bool = True,
         plan = structured_plan(pa, recipe, h0, sf, fixed, max_bend_angle_deg, min_bend_size_frac,
                                bend_angle_floor, strips_on=getattr(recipe, "strips", True),
                                patch_max_side=(float("inf") if patches_on else patch_max_frac * h0)
-                               if s in ("conform", "compound", "blossom") else None, seams=seams)
+                               if s in ("conform", "compound", "blossom") else None, seams=seams,
+                               user_regular=user_regular)
     info["structured_harmonized"] = plan is not None
+    if user_regular:
+        info["user_regular"] = plan["user_regular"] if plan is not None else dict(
+            asked=sorted(int(f) for f in user_regular), structured=[],
+            refused={int(f): "planification des rangées impossible pour cette recette" for f in user_regular})
     # coutures hors planification (plis libres, pas de solution, couture écartée) : comptes
     # imposés directement, AVANT les faces structurées de l'ancien enchaînement
     seam_done = list(plan["seams"]) if plan is not None else []

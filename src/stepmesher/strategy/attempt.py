@@ -116,6 +116,9 @@ def run_attempt(analysis_json: str, recipe: dict, cfg_data: dict, out_prefix: st
             res["virtual_topology"] = n2o is not None
             # coutures des faces-lanières retirées de la peau (chaînes orientées, modèle courant)
             seams = seam_chains(pm)
+            # faces régulières choisies par l'utilisateur, dans la numérotation du modèle de peau
+            user_regular = sorted({(o2n.get(int(f)) if o2n is not None else int(f))
+                                   for f in (getattr(pa, "regular_faces", None) or [])} - {None})
             # stratégie (transfinis, fusion des micro-courbes) AVANT le champ de taille : les
             # courbes fusionnées n'imposent plus de nœud et ne doivent plus être raffinées
             res["strategy_info"] = apply_strategy(
@@ -124,7 +127,14 @@ def run_attempt(analysis_json: str, recipe: dict, cfg_data: dict, out_prefix: st
                 bool(cfg["mesh"].get("bend_angle_floor", False)), bool(cfg["mesh"].get("contour_arcs", False)),
                 float(cfg["mesh"].get("large_face_elements", 0.0)), int(cfg["mesh"].get("large_face_alg", 6)),
                 bool(cfg["mesh"].get("structured_harmonize", False)),
-                float(cfg["mesh"].get("structured_patch_max_side_frac", 8.0)), seams=seams)
+                float(cfg["mesh"].get("structured_patch_max_side_frac", 8.0)), seams=seams,
+                user_regular=user_regular)
+            ur = res["strategy_info"].get("user_regular")
+            if ur is not None and n2o is not None:          # compte rendu en numéros de brep
+                ur = dict(asked=[n2o.get(f, f) for f in ur["asked"]],
+                          structured=[n2o.get(f, f) for f in ur["structured"]],
+                          refused={n2o.get(f, f): v for f, v in ur["refused"].items()})
+                res["strategy_info"]["user_regular"] = ur
             res["sizing"] = apply_sizing(pm, cfg, rc_m, set(res["strategy_info"].get("merged_curves", [])),
                                          set(res["strategy_info"].get("structured_list", [])))
             t1 = time.time()
@@ -175,6 +185,14 @@ def run_attempt(analysis_json: str, recipe: dict, cfg_data: dict, out_prefix: st
                     except Exception:  # noqa: BLE001
                         pass
                 prot[nodes_on_curves(qm, set(res["sizing"].get("hole_curves", [])))] = True
+                # lignes gardées par l'utilisateur (lâchers de plis) : leurs nœuds, bouts sur le
+                # contour compris, ne glissent pas
+                kept = [int(c) for c in (getattr(pa, "kept_curves", None) or [])]
+                if kept:
+                    if n2o is not None:
+                        cm = {int(k): int(v) for k, v in pa.skin_curve_map.items()}
+                        kept = [cm[c] for c in kept if c in cm]
+                    prot[nodes_on_curves(qm, kept)] = True
                 # arcs du contour imposés : nœuds intérieurs fixes, extrémités libres (une facette
                 # de 1 mm coincée entre deux arcs doit pouvoir s'élargir, part_014)
                 for c in res["strategy_info"].get("contour_arc_list", []):
@@ -207,7 +225,8 @@ def run_attempt(analysis_json: str, recipe: dict, cfg_data: dict, out_prefix: st
             # faces qui devraient être maillées en rangées régulières (4 coins) : contrôle
             # topologique (signalement) après la construction des SC8R
             try:
-                expected_regular = regular_expected_faces(pm, res["sizing"]["h0"] / max(rc.size_mult, 1e-9))
+                expected_regular = regular_expected_faces(pm, res["sizing"]["h0"] / max(rc.size_mult, 1e-9),
+                                                          extra=user_regular)
             except Exception:  # noqa: BLE001
                 expected_regular = {}
             meshed_faces = set(np.unique(np.r_[qm.quad_face, qm.tri_face]).tolist())
