@@ -22,7 +22,7 @@ stepmesher pick piece.stp                           # application dans le naviga
                                                    # (lu automatiquement par `stepmesher mesh`), « Mailler » + résultat ;
                                                    # `pick` seul = choix du fichier dans la page ; `--simple` = fenêtre VTK
 stepmesher mesh piece.stp -o out --elements sc8r    # type d'éléments imposé (auto par défaut)
-pytest -m "not real"                               # 174 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
+pytest -m "not real"                               # 174 tests synthétiques (173 + 1 sauté), ~3 min (-n 3 ; VTK : xvfb-run ;
                                                    # test navigateur si Playwright Node présent)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
@@ -573,6 +573,16 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   devoir cliquer toutes les faces du côté ; comportement GARDÉ (1 clic = tout le côté), page
   clarifiée : « Un seul clic suffit », « côté de la face N », message à chaque clic, légende
   « Face source (tout son côté) ». Pas de sources multiples par zone (non demandé).
+- **Fred (08/12) : « les faces régulières ne fonctionnent pas, il maille de travers »** : il avait
+  cliqué une bande étroite (partie droite) ; une face régulière ne régularise QUE cette face, les
+  grandes faces courbes du coin du U restaient en maillage libre. Essais LIM531005200 : 6 grandes
+  faces cliquées -> coin en rangées (11 604 SC8R, jac. min 0,35) ; les 53 faces de la peau source en
+  régulier -> 52/53 en rangées (face au trou oblong refusée : 2 contours), 11 668 SC8R, jac. min
+  0,51, 1 essai, 161 s. Proposition « toute la peau source régulière » (case dans pick ou défaut de
+  `mesh`) : **refusée par Fred, code validé en l'état**.
+- **Dépôt PUBLIC** ; `main` porte une copie du paquet téléversée À LA RACINE le 07/12 (`__init__.py`,
+  `analyze/`, `cli.py`, `llm/`...) : avec `tests/__init__.py`, `pytest` lancé dans un dossier nommé
+  `stepmesher` importe CETTE copie (ancien code) au lieu de `src/stepmesher` (vérifié). À retirer.
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),
