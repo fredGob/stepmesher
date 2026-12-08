@@ -26,6 +26,10 @@ attempt_timeout_max_s = 3600    # plafonds de cette mise à l'échelle
 part_time_budget_max_s = 14400
 max_attempts = 8                # nombre max d'essais de maillage par pièce
 threads = 1                     # threads gmsh (> 1 : non déterministe, fausse la non-régression)
+elements = "auto"               # auto : voie choisie par la famille ([family] tet_direct) ; "sc8r" : essais
+                                # SC8R même pour une famille tétra direct (pièce composite pliée, déc. 2026) ;
+                                # "tet" : tétra direct. En auto, une sélection `stepmesher pick` (arêtes ou
+                                # faces) vaut demande de SC8R (les lignes et faces choisies ne servent qu'au SC8R)
 
 [healing]
 enabled = true

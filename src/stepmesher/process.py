@@ -53,9 +53,20 @@ def _sc8r_passes(step, work, cfg, reference_skin, report, T0, has_microfix, vtag
     out = dict(pa=pa, analysis_json=r["analysis"], winner=None, best=None,
                geometry_pass=f"A ({vlabel})", label=vlabel, no_skin=False, tet_direct=None)
     fam = _analysis_summary(pa, cfg)["family"]
-    if fam in cfg["family"].get("tet_direct", []) and cfg["tet"]["enabled"]:
-        out["tet_direct"] = fam
+    choice = str(cfg["general"].get("elements", "auto")).lower()
+    if choice == "tet" and cfg["tet"]["enabled"]:
+        out["tet_direct"] = "tétra demandé (elements = tet)"
         return out
+    if fam in cfg["family"].get("tet_direct", []) and cfg["tet"]["enabled"]:
+        ed = report.get("edges") or {}
+        if choice == "sc8r":
+            log.info("famille %s (tétra direct par défaut) : SC8R demandé -> essais SC8R", fam)
+        elif ed.get("keep") or ed.get("remove") or ed.get("faces"):
+            log.info("famille %s (tétra direct par défaut) : sélection de l'utilisateur (%s) -> essais SC8R",
+                     fam, Path(ed.get("file", "")).name)
+        else:
+            out["tet_direct"] = f"famille {fam} : tétra direct"
+            return out
     if not pa.ref_faces or not pa.opp_faces or pa.kind == "massive":
         # faces non triangulées à l'analyse -> « massive » factice (part_024) : retenter en passe B
         if pa.failed_faces and has_microfix:
@@ -88,6 +99,34 @@ def _sc8r_passes(step, work, cfg, reference_skin, report, T0, has_microfix, vtag
     return out
 
 
+def _two_skins(pa) -> bool:
+    """Peaux de référence et opposée identifiées (pièce non massive) : SC8R possible."""
+    return bool(pa.ref_faces) and bool(pa.opp_faces) and pa.kind != "massive"
+
+
+_TET_KEYS = ("status", "recipe", "recipe_label", "metrics", "validation", "fallback_reason", "reasons")
+
+
+def _park_tet_result(rep: dict, out_dir: Path, stem: str) -> dict:
+    """Met de côté le maillage d'un tétra direct en échec (fichiers renommés en
+    <pièce>.tet.FAILED.*) avant les essais SC8R, pour ne pas le confondre avec le leur."""
+    keep = {k: rep.get(k) for k in _TET_KEYS}
+    moved = []
+    out = rep.get("output")
+    for suf in (".inp", ".vtu"):
+        src = out_dir / f"{stem}.FAILED{suf}"
+        if src.exists():
+            dst = out_dir / f"{stem}.tet.FAILED{suf}"
+            src.replace(dst)
+            moved.append((str(dst), str(src)))
+    if out and Path(out).name == f"{stem}.FAILED.inp":
+        keep.update(output=str(out_dir / f"{stem}.tet.FAILED.inp"), original_output=str(out),
+                    output_name=f"{stem}.tet.FAILED.inp")
+    keep["moved"] = [m for m in moved if not m[0].endswith(".inp")]
+    keep["n_elements"] = (rep.get("metrics") or {}).get("n_elements")
+    return keep
+
+
 def _scale_budget(cfg: Config, pa, report: dict) -> None:
     """Grandes pièces : délai par essai et budget par pièce proportionnels au nombre
     d'éléments estimé (demi-aire / h0²), au-delà de `budget_ref_elements`. Une pièce de
@@ -115,6 +154,8 @@ def _limits(cfg: Config, report: dict) -> tuple[float, float]:
     budget = min(g["part_time_budget_s"] * s, max(g.get("part_time_budget_max_s", 0.0), g["part_time_budget_s"]))
     # part du budget réservée aux variantes de géométrie suivantes (brute, nettoyage profond)
     budget *= float(report.get("variant_budget_frac", 1.0))
+    # temps déjà passé dans un tétra direct en échec : les essais SC8R qui suivent ont leur budget
+    budget += float(report.get("budget_extra_s", 0.0))
     return (min(g["attempt_timeout_s"] * s, max(g.get("attempt_timeout_max_s", 0.0), g["attempt_timeout_s"])),
             budget)
 
@@ -186,10 +227,26 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
         feas = assess_feasibility(pa)
         report["feasibility"] = feas
         log.info("faisabilité SC8R : %s (score %.2f) - %s", feas["verdict"], feas["score"], feas["reason"])
+        tet_rep = None
         if v_clean["tet_direct"]:
-            log.warning("famille %s -> tétra direct (pas d'essai SC8R)", v_clean["tet_direct"])
-            return _tet_fallback(report, pa, v_clean["analysis_json"], work, out_dir, cfg, stem, T0,
-                                 reason=f"famille {v_clean['tet_direct']} : tétra direct", t_part=True)
+            log.warning("%s (pas d'essai SC8R avant le tétra)", v_clean["tet_direct"])
+            rep = _tet_fallback(report, pa, v_clean["analysis_json"], work, out_dir, cfg, stem, T0,
+                                reason=v_clean["tet_direct"], t_part=True)
+            explicit_tet = str(cfg["general"].get("elements", "auto")).lower() == "tet"
+            if rep.get("status") == "OK_TET" or explicit_tet or not _two_skins(pa):
+                return rep
+            # tétra direct en échec sur une pièce à deux peaux : on veut un maillage à la fin -> SC8R
+            tet_rep = _park_tet_result(rep, out_dir, stem)
+            log.warning("tétra direct en échec (%s) ; la pièce a deux peaux -> essais SC8R "
+                        "(maillage tétra gardé dans %s)", tet_rep["status"], tet_rep.get("output_name", "-"))
+            cfg = Config(cfg.to_dict())
+            cfg.data["general"]["elements"] = "sc8r"
+            report["budget_extra_s"] = time.time() - T0
+            report["tet_direct_failed"] = tet_rep
+            report.pop("status", None)
+            report.pop("reasons", None)
+            w, b = _sc8r_pass(pa, v_clean["analysis_json"], work / "sc8r_after_tet", cfg, report, T0, tag="S")
+            v_clean = dict(v_clean, tet_direct=None, winner=w, best=b)
         if v_clean["no_skin"]:
             log.warning("pièce %s : pas de maillage SC8R possible -> repli tétraédrique",
                         "massive" if pa.kind == "massive" else
@@ -279,7 +336,7 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
         if winner is None and sheet:
             log.warning("tôle : aucune recette SC8R ne passe les critères -> pas de repli tétra "
                         "(SC8R obligatoire), meilleur essai SC8R exporté pour diagnostic")
-        if winner is None and cfg["tet"]["enabled"] and not sheet:
+        if winner is None and cfg["tet"]["enabled"] and not sheet and tet_rep is None:
             log.warning("aucune recette SC8R ne passe les critères -> repli tétraédrique")
             report["sc8r_best"] = dict(recipe=best[0].label(), reasons=best[1].get("reasons", [])) if best else None
             rep = _tet_fallback(report, pa, analysis_json, work, out_dir, cfg, stem, T0,
@@ -289,6 +346,14 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
                 return rep
             log.warning("repli tétraédrique en échec : export du meilleur essai SC8R pour diagnostic")
         chosen = winner or best
+        if chosen is None and tet_rep is not None and tet_rep.get("output"):
+            log.warning("aucun maillage SC8R : retour au maillage tétra (%s)", tet_rep["status"])
+            Path(tet_rep["output"]).replace(tet_rep["original_output"])
+            for a, b in tet_rep.get("moved", []):
+                Path(a).replace(b)
+            report.update({k: v for k, v in tet_rep.items() if k in _TET_KEYS})
+            report["output"] = tet_rep["original_output"]
+            return _finish(report, out_dir, T0)
         if chosen is None:
             report.update(status="FAILED", reasons=["aucun essai n'a produit de maillage"])
             return _finish(report, out_dir, T0)
@@ -316,6 +381,13 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
                         "%d éléments à cheval) - jalon 3", res["metrics"].get("n_step_elements", 0))
         log.info("résultat : %s, %d éléments, jacobien min %.3f -> %s", status, res["metrics"]["n_elements"],
                  res["metrics"]["scaled_jacobian"]["min"], inp.name)
+        ur = (res.get("strategy_info") or {}).get("user_regular")
+        if ur and ur.get("asked"):
+            report["user_regular"] = ur
+            log.info("faces régulières demandées : %d face(s) de peau, %d en rangées régulières",
+                     len(ur["asked"]), len(ur.get("structured", [])))
+            for f, why in sorted((ur.get("refused") or {}).items(), key=lambda kv: int(kv[0])):
+                log.warning("   face %s maillée en libre : %s", f, why)
         topo = res["metrics"].get("topology") or {}
         if topo.get("n_faces"):
             log.warning("maillage IRRÉGULIER : %d face(s) qui devraient être en rangées régulières (4 coins) "
@@ -350,8 +422,10 @@ def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path
         report["edges"] = dict(file=str(sp), status="error", reason=str(ex)[:200])
         return step, cfg
     keep, remove = sel.by_action("keep"), sel.by_action("remove")
-    info = dict(file=str(sp), keep=len(keep), remove=len(remove), status="read")
-    log.info("sélection d'arêtes %s : %d à garder, %d à supprimer", sp.name, len(keep), len(remove))
+    regular = sel.faces_by_action("regular")
+    info = dict(file=str(sp), keep=len(keep), remove=len(remove), faces=len(regular), status="read")
+    log.info("sélection %s : %d arête(s) à garder, %d à supprimer, %d face(s) régulière(s)", sp.name,
+             len(keep), len(remove), len(regular))
     try:
         if sel.step_sha1 and sel.step_sha1 != file_sha1(step):
             log.warning("sélection faite sur une autre version du STEP : correspondance géométrique seule")
@@ -380,7 +454,8 @@ def _user_edges(step: Path, work: Path, cfg: Config, report: dict) -> tuple[Path
             log.warning("arêtes gardées : projection / découpe %s -> lignes gardées sur leur peau seulement",
                         r.get("status"))
     lf = work / "edge_lines.json"
-    lf.write_text(json.dumps(dict(keep=lines_keep, remove=[r.points for r in remove])))
+    lf.write_text(json.dumps(dict(keep=lines_keep, remove=[r.points for r in remove],
+                                  regular_faces=[r.points for r in regular])))
     cfg = Config(cfg.to_dict())
     cfg.data["edges"]["lines_file"] = str(lf)
     report["edges"] = info

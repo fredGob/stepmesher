@@ -11,6 +11,9 @@ la géométrie reste. Deux actions :
 - ``remove`` : arête à SUPPRIMER du maillage (faces de peau voisines fusionnées dans le modèle de
   maillage, sommets du contour retirés).
 
+Faces (version 2 du format) : ``regular`` = face à mailler en RANGÉES RÉGULIÈRES (transfini sur
+ses 4 coins, choisis automatiquement) ; décrite par des points pris sur la face.
+
 Numpy/scipy seulement (pas de gmsh, pas d'OCP) : utilisé par l'interface, l'import OCP et les essais.
 """
 from __future__ import annotations
@@ -25,9 +28,10 @@ from typing import Callable
 import numpy as np
 
 FORMAT = "stepmesher-edges"
-VERSION = 1
+VERSION = 2
 SUFFIX = ".keep.json"
 ACTIONS = ("keep", "remove")
+FACE_ACTIONS = ("regular",)
 
 
 @dataclass
@@ -43,20 +47,35 @@ class EdgeRecord:
 
 
 @dataclass
+class FaceRecord:
+    action: str                      # "regular"
+    points: list                     # points pris sur la face [[x, y, z], ...] (mm)
+    area: float = 0.0
+    tag: int = 0                     # numéro gmsh dans le STEP brut (information seulement)
+
+    def array(self) -> np.ndarray:
+        return np.asarray(self.points, float).reshape(-1, 3)
+
+
+@dataclass
 class EdgeSelection:
     step: str = ""
     step_sha1: str = ""
     records: list = field(default_factory=list)
     created: str = ""
     note: str = ""
+    faces: list = field(default_factory=list)       # FaceRecord
 
     def by_action(self, action: str) -> list:
         return [r for r in self.records if r.action == action]
 
+    def faces_by_action(self, action: str) -> list:
+        return [r for r in self.faces if r.action == action]
+
     def to_json(self) -> dict:
         return dict(format=FORMAT, version=VERSION, step=self.step, step_sha1=self.step_sha1,
                     created=self.created or time.strftime("%Y-%m-%d %H:%M:%S"), note=self.note,
-                    edges=[asdict(r) for r in self.records])
+                    edges=[asdict(r) for r in self.records], faces=[asdict(r) for r in self.faces])
 
     @classmethod
     def from_json(cls, d: dict) -> "EdgeSelection":
@@ -68,8 +87,14 @@ class EdgeSelection:
                 raise ValueError(f"action inconnue : {e.get('action')!r}")
             recs.append(EdgeRecord(action=e["action"], points=e["points"], length=float(e.get("length", 0.0)),
                                    chain=int(e.get("chain", -1)), tag=int(e.get("tag", 0))))
+        faces = []
+        for f in d.get("faces", []) or []:
+            if f.get("action") not in FACE_ACTIONS:
+                raise ValueError(f"action de face inconnue : {f.get('action')!r}")
+            faces.append(FaceRecord(action=f["action"], points=f["points"], area=float(f.get("area", 0.0)),
+                                    tag=int(f.get("tag", 0))))
         return cls(step=d.get("step", ""), step_sha1=d.get("step_sha1", ""), records=recs,
-                   created=d.get("created", ""), note=d.get("note", ""))
+                   created=d.get("created", ""), note=d.get("note", ""), faces=faces)
 
     def save(self, path: str | Path) -> Path:
         path = Path(path)
@@ -224,3 +249,89 @@ def tangent_at(P: np.ndarray, end: int, span: float = 0.0) -> np.ndarray:
             return -v / n          # sens sortant : du point intérieur vers l'extrémité
     v = Q[-1] - Q[0]
     return -v / max(np.linalg.norm(v), 1e-30)
+
+
+# ----------------------------------------------------------------------------- faces
+
+def face_samples(P: np.ndarray, T: np.ndarray, n_max: int = 60) -> np.ndarray:
+    """Points représentatifs d'une face triangulée (P, T) : centres de triangles répartis sur la
+    face (tous s'il y en a au plus `n_max`, sinon tirage déterministe pondéré par l'aire) ;
+    décrivent la face indépendamment de sa numérotation."""
+    P = np.asarray(P, float).reshape(-1, 3)
+    T = np.asarray(T, np.int64).reshape(-1, 3)
+    if not len(T):
+        return np.zeros((0, 3))
+    A = 0.5 * np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)
+    C = P[T].mean(1)
+    if len(C) <= n_max:
+        return C
+    # quantiles de l'aire cumulée : points répartis comme la surface
+    cs = np.cumsum(A) / max(A.sum(), 1e-30)
+    idx = np.searchsorted(cs, (np.arange(n_max) + 0.5) / n_max)
+    return C[np.clip(idx, 0, len(C) - 1)]
+
+
+def match_faces(record_pts: np.ndarray, tri_P: np.ndarray, tri_T: np.ndarray, tri_face: np.ndarray,
+                tol: float, min_frac: float = 0.25) -> dict:
+    """Faces du modèle courant qui portent les points d'une face enregistrée : pour chaque point,
+    face du triangle le plus proche (distance point-triangle approchée par les centres et sommets,
+    puis exacte sur les candidats) si à moins de `tol`. Retourne dict(faces={face: fraction des
+    points}, missed=fraction sans face). Une face coupée en plusieurs (lignes imprimées) est
+    retrouvée en plusieurs morceaux, chacun avec sa part de points (>= min_frac x part moyenne)."""
+    from scipy.spatial import cKDTree
+    R = np.asarray(record_pts, float).reshape(-1, 3)
+    P = np.asarray(tri_P, float).reshape(-1, 3)
+    T = np.asarray(tri_T, np.int64).reshape(-1, 3)
+    F = np.asarray(tri_face)
+    if not len(R) or not len(T):
+        return dict(faces={}, missed=1.0)
+    C = P[T].mean(1)
+    rad = np.linalg.norm(P[T] - C[:, None, :], axis=2).max(1)
+    tree = cKDTree(C)
+    hits = []
+    for q in R:
+        cand = tree.query_ball_point(q, float(rad.max()) + tol)
+        if not cand:
+            hits.append(-1)
+            continue
+        cand = np.asarray(cand)
+        d = _point_triangle_distance(q, P[T[cand, 0]], P[T[cand, 1]], P[T[cand, 2]])
+        k = int(np.argmin(d))
+        hits.append(int(F[cand[k]]) if d[k] <= tol else -1)
+    hits = np.asarray(hits)
+    n = len(hits)
+    faces = {}
+    for f in set(hits.tolist()) - {-1}:
+        faces[int(f)] = float((hits == f).sum() / n)
+    if faces:
+        mean = 1.0 / len(faces)
+        faces = {f: v for f, v in faces.items() if v >= min_frac * mean}
+    return dict(faces=faces, missed=float((hits == -1).sum() / n))
+
+
+def _point_triangle_distance(q: np.ndarray, A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
+    """Distance du point q à chaque triangle (A[i], B[i], C[i]) (Ericson, vectorisé)."""
+    AB, AC, AP = B - A, C - A, q - A
+    d1, d2 = (AB * AP).sum(1), (AC * AP).sum(1)
+    BP = q - B
+    d3, d4 = (AB * BP).sum(1), (AC * BP).sum(1)
+    CP = q - C
+    d5, d6 = (AB * CP).sum(1), (AC * CP).sum(1)
+    va = d3 * d6 - d5 * d4
+    vb = d5 * d2 - d1 * d6
+    vc = d1 * d4 - d3 * d2
+    den = np.where(np.abs(va + vb + vc) < 1e-30, 1e-30, va + vb + vc)
+    v = vb / den
+    w = vc / den
+    X = A + AB * v[:, None] + AC * w[:, None]           # intérieur
+    # régions de bord : projection sur les 3 segments, on garde la plus proche si hors triangle
+    inside = (va >= 0) & (vb >= 0) & (vc >= 0)
+
+    def seg(P0, P1):
+        D = P1 - P0
+        t = np.clip(((q - P0) * D).sum(1) / np.maximum((D * D).sum(1), 1e-30), 0, 1)
+        return P0 + D * t[:, None]
+    S = [seg(A, B), seg(B, C), seg(C, A)]
+    ds = np.stack([np.linalg.norm(s - q, axis=1) for s in S], 1)
+    d_in = np.linalg.norm(X - q, axis=1)
+    return np.where(inside, d_in, ds.min(1))

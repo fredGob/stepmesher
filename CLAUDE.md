@@ -17,11 +17,13 @@ stepmesher mesh stps_test/ -o out/                  # lot ; summary.csv + par pi
 stepmesher inspect piece.stp                        # analyse seule
 stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
-stepmesher pick piece.stp                           # fenêtre à boutons (Qt/PySide6) : arêtes à garder / supprimer
-                                                   # -> piece.keep.json (lu automatiquement par `stepmesher mesh`),
-                                                   # bouton « Mailler » + affichage du maillage ; `pick` seul =
-                                                   # choix du fichier ; `--simple` = ancienne fenêtre VTK au clavier
-pytest -m "not real"                               # 161 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK/Qt : xvfb-run)
+stepmesher pick piece.stp                           # application dans le navigateur (Flask + vtk.js, style fe_solver) :
+                                                   # arêtes à garder / supprimer, faces régulières -> piece.keep.json
+                                                   # (lu automatiquement par `stepmesher mesh`), « Mailler » + résultat ;
+                                                   # `pick` seul = choix du fichier dans la page ; `--simple` = fenêtre VTK
+stepmesher mesh piece.stp -o out --elements sc8r    # type d'éléments imposé (auto par défaut)
+pytest -m "not real"                               # 167 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
+                                                   # test navigateur si Playwright Node présent)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -474,7 +476,7 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   facultatif (`cli._choose_step`) -> fenêtre de choix (tkinter, sinon zenity), sinon liste
   numérotée des STEP du dossier. Leçons : donner des commandes qui marchent telles quelles ; après
   un téléchargement dans un nouveau dossier, TOUJOURS rappeler `pip install -e . --no-deps`.
-- **08/12 — interface à boutons (Fred : « pas du tout pratique, il faut des boutons, notamment
+- **[REMPLACÉE par l'application web, voir « 08/12 (suite) »]** **08/12 — interface à boutons (Fred : « pas du tout pratique, il faut des boutons, notamment
   pour changer de mode (garder / exclure) et un bouton pour mailler et voir le mesh »)** ; choix
   de Fred : maillage affiché à la fin (journal en direct pendant le calcul), boutons Ligne entière,
   Annuler / Tout effacer, vues prédéfinies ; poste **Windows**. `pick/gui.py` (PySide6, extra
@@ -492,6 +494,45 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   rapport) -> souris gérée côté Qt (sous-classe `View` : clic sans glisser, Maj+clic, survol,
   clavier jamais transmis à VTK). Test `test_pick_gui_buttons_and_mesh` (vrais clics souris, mode,
   effacer / annuler, ligne entière, Mailler, bascule ; sous xvfb-run, échoue si plantage).
+
+**08/12 (suite) — pièce de Fred `cas_test/LIM531005200_B00_piece_seule.stp` (« il n'arrive pas à la
+mailler » ; « interface bien mais moche, j'aimais le style de fe_solver » ; « choisir des edges qui
+restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surtout »)** :
+- **Cause de l'échec** : famille `clip_autre` (usinée, épaisseur variable, 1 273 mm) -> `[family]
+  tet_direct` -> TOUS les essais tétra échouent (tétras plats 0,003 < 0,09, Netgen / gmsh), SC8R
+  jamais tenté alors que la pièce a deux peaux franches (faisabilité 0,86). Corrigé :
+  (1) `[general] elements = auto | sc8r | tet` (+ `stepmesher mesh --elements`) ; (2) en auto, une
+  sélection pick (arêtes OU faces) vaut demande de SC8R ; (3) tétra direct en échec sur une pièce
+  à deux peaux -> essais SC8R (`process._park_tet_result` : tétra raté renommé
+  `<pièce>.tet.FAILED.inp`, restauré si le SC8R ne donne rien ; budget prolongé du temps passé
+  en tétra, `report["budget_extra_s"]`). SC8R forcé : OK_APPROX 9 653 SC8R, jacobien min 0,51,
+  145 s, mais 6 grandes faces à 4 coins en maillage libre (270 nœuds irréguliers).
+- **Faces régulières (choix de Fred : « 4 coins auto »)** : `edgesel` v2 (`FaceRecord`,
+  `face_samples`, `match_faces`) ; `pipeline.user_faces` (points -> faces de la triangulation
+  d'analyse ; face de la peau opposée -> faces de référence en vis-à-vis à 2 t ; chants ignorés) ->
+  `pa.regular_faces` ; `attempt` (numérotation de la peau virtuelle) -> `quad.structured_plan(
+  user_regular=)` : planifiées en premier (`_rect_sides`, coins = plus forts virages, cibles paires),
+  harmonisées avec les voisines ; refus motivés dans `strategy_info["user_regular"]`, journal et
+  rapport (`report["user_regular"]`) ; `regular_expected_faces(extra=)` : comptées dans le
+  détecteur d'étoiles. LIM531005200 avec les 6 faces : **11 604 SC8R, 6/6 en rangées, 270 -> 0
+  nœuds irréguliers**, jacobien min 0,35 (p05 0,856 -> 0,868), 151 s. Tests
+  `tests/test_regular_faces.py` (trapèze : étoiles -> 0 ; L : refus « coins » ; famille tétra
+  direct + faces -> SC8R).
+- **Interface web (choix de Fred : « comme fe_solver »)** : `web/server.py` (Flask, 127.0.0.1:8770
+  ou suivant libre ; `Session` : scène construite dans un fil (gmsh `interruptible=False`),
+  sélection relue par la géométrie, sélection COURANTE renvoyée à chaque `/api/scene` (page
+  rechargée) ; `MeshJob` : `python -m stepmesher.cli mesh ... --elements`, sortie lue au fil de
+  l'eau, `kill_tree` ; `mesh_surface` : peau du .vtu en triangles + arêtes des éléments +
+  hors cibles ; `/api/open` avec fenêtre de choix tkinter dans un SOUS-PROCESSUS) ;
+  `web/static/` : `style.css` = copie de `fe_solver/topopt/gui/static/style.css` (sans les
+  dialogues d'études), `sm.css`, `scene.js` (vtk.js : faces, arêtes, tubes verts / rouges /
+  survol à ~2 px quel que soit le zoom, faces régulières en bleu, maillage, trièdre ; arête = la
+  plus proche à l'écran parmi celles de la face pointée et de ses voisines, 14 px), `app.js`
+  (déroulé Pièce / Arêtes / Faces régulières / Maillage / Résultat, enregistrement différé
+  350 ms, annuler, `window.SM` pour les essais). vtk.js 37.3.0 : `STEPMESHER_VTKJS`, copie
+  `web/vendor/` (ignorée par git), dossier `fe_solver*` voisin, sinon téléchargement.
+  **Qt (`pick/gui.py`) supprimé**, `--simple` garde la fenêtre VTK. Tests `tests/test_web.py`
+  (API complète + arrêt + vraie page via `tests/web_drive.js` si Playwright Node).
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),
@@ -631,8 +672,8 @@ pendant un lot fait planter les sous-processus** (ils relisent le fichier).
 
 ## Pièges connus
 
-- `stepmesher pick` / tests VTK dans un conteneur sans écran : `xvfb-run -a ...` (sinon
-  segfault du rendu hors écran). Sélections : jamais de numéros d'entités gmsh (renumérotés par
+- Tests VTK (`--simple`, `--screenshot`) dans un conteneur sans écran : `xvfb-run -a ...` (sinon
+  segfault du rendu hors écran). L'application web n'en a pas besoin (rendu dans le navigateur). Sélections : jamais de numéros d'entités gmsh (renumérotés par
   le nettoyage OCP et l'empreinte des lignes), toujours des points.
 - Ne jamais `pkill -f <motif>` si le motif figure dans la commande courante (tue le shell).
   Faire `pgrep ... > pids` puis `kill $(cat pids)` dans une commande séparée.

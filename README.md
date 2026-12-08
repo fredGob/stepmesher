@@ -34,8 +34,11 @@ virtuelle) **et VTK** (interface `stepmesher pick`, fourni par `cadquery_vtk`) :
 
 ```bash
 pip install -e .[clean]     # cadquery-ocp 7.8.x (la 8.0 casse l'absorption des faces-lanières)
-pip install -e .[gui]       # PySide6 (Qt) : interface à boutons de `stepmesher pick`
 ```
+
+`stepmesher pick` s'ouvre dans le navigateur (serveur local Flask, installé avec stepmesher ; avec
+`pip install -e . --no-deps` : `pip install flask`). La bibliothèque d'affichage vtk.js est prise
+dans un dossier `fe_solver*` voisin s'il existe, sinon téléchargée une fois (2,5 Mo).
 
 ## 2. Utilisation
 
@@ -44,8 +47,11 @@ pip install -e .[gui]       # PySide6 (Qt) : interface à boutons de `stepmesher
 stepmesher mesh piece.stp -o out/
 stepmesher mesh stps_test/ -o out/ -r
 
-# choisir à la souris les arêtes à garder (lâchers de plis) ou à supprimer (§ 2.1)
-stepmesher pick piece.stp            # écrit piece.keep.json, lu ensuite par `mesh`
+# choisir à la souris les arêtes à garder / supprimer et les faces régulières, mailler (§ 2.1)
+stepmesher pick piece.stp            # navigateur ; écrit piece.keep.json, lu ensuite par `mesh`
+
+# imposer le type d'éléments (défaut auto : règles de famille)
+stepmesher mesh piece.stp -o out/ --elements sc8r
 
 # analyse seule : épaisseurs, paliers, peaux, plis, trous, temps
 stepmesher inspect piece.stp
@@ -94,31 +100,42 @@ un nom unique en mode include, sans modifier les fichiers sources.
 
 Code retour : 0 si toutes les pièces sont `OK`, `OK_APPROX` ou `OK_TET`, 1 sinon.
 
-### 2.1 Arêtes imposées par l'utilisateur (`stepmesher pick`)
+### 2.1 Arêtes et faces imposées par l'utilisateur (`stepmesher pick`)
 
 Pour une pièce composite à lâchers de plis, le maillage automatique ne sait pas quelles lignes
-comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre à boutons (Qt, paquet
-`PySide6-Essentials` : `pip install PySide6-Essentials`). `stepmesher pick` **seul** (ou suivi
-d'un dossier) demande d'abord la pièce : fenêtre de choix de fichier (tkinter, sinon zenity sous
-Linux), sinon liste numérotée des STEP du dossier dans le terminal.
+comptent, ni quelles faces doivent être en rangées régulières. `stepmesher pick piece.stp` ouvre
+l'application dans le navigateur (`http://127.0.0.1:8770/`, serveur local : rien ne sort de la
+machine ; Ctrl+C dans la console pour l'arrêter). Même présentation que les applications de
+fe_solver : déroulé d'étapes en haut, panneau à gauche, vue 3D à droite. `stepmesher pick` **seul**
+ouvre l'application sans pièce : bouton « Choisir un fichier STEP » (fenêtre de choix du poste) ou
+chemin collé.
 
-| Panneau de gauche | Effet |
+| Étape | Effet |
 |---|---|
-| **Garder** / **Supprimer** | mode de sélection : arêtes cliquées en vert (à garder) ou en rouge (à supprimer) — touches `G` / `X` |
-| **Ligne entière** | un clic prend toute la ligne tangente (arêtes qui se prolongent sans virage > 20°), comme Maj+clic — touche `L` |
-| **Annuler** / **Tout effacer** / **Enregistrer** | dernier clic / toute la sélection (annulable) / écrit `piece.keep.json` — Ctrl+Z, Ctrl+S |
-| **Dessus** / **Dessous** / **Iso** / **Recentrer** | vues prédéfinies (dessus = normale de la pièce ; dessous = face moule) |
-| **Faces transparentes** | voir les arêtes cachées — touche `T` |
-| **Mailler** / **Arrêter** | enregistre la sélection puis lance `stepmesher mesh` (dossier `piece_maillage/` à côté du STEP) ; journal en direct sous la vue |
-| **Géométrie** / **Maillage** | bascule de l'affichage une fois le maillage fini (éléments hors cibles en rouge) ; statut, nombre d'éléments et jacobien min affichés |
+| **Pièce** | fichier, dossier, nombre de faces / arêtes ; ouvrir une autre pièce |
+| **Arêtes** | mode **À garder** (vert) / **À supprimer** (rouge), **Ligne entière** (arêtes tangentes prolongées, virage < 20° ; ou Maj+clic), **Annuler** (Ctrl+Z), **Tout effacer** ; touches `G` / `X` |
+| **Faces régulières** | un clic ajoute / retire une face (bleu) : maillée en **rangées régulières**, 4 coins trouvés automatiquement (plus forts angles du contour) |
+| **Maillage** | éléments **SC8R** (défaut) / **Auto** / **Tétra C3D10**, **Mailler** / **Arrêter**, journal en direct ; sortie dans `piece_maillage/` à côté du STEP |
+| **Résultat** | statut, éléments, jacobien min, % hors cibles, faces régulières obtenues / demandées (et raison de chaque refus), fichiers, **Ouvrir le dossier** ; bascule **Géométrie** / **Maillage** (éléments hors cibles en rouge) |
 
-Souris : clic (sans glisser) = ajoute / retire l'arête survolée (jaune), Maj+clic = ligne
-entière, glisser = tourner, molette = zoom, clic milieu = déplacer. Sans PySide6 (ou avec
-`--simple`), l'ancienne fenêtre VTK s'ouvre, pilotée au clavier : `g` / `x` (garder /
-supprimer), Ctrl+Z / Ctrl+S, `t` / `r` / `h` (transparence / recadrer / aide), `q` (quitter).
+Vue : Iso / Dessus / Dessous (dessus = normale de la pièce ; dessous = face moule) / Recentrer /
+Transparence ; glisser = tourner, molette = zoom, Maj+glisser = déplacer. La sélection est
+enregistrée à chaque changement (« sélection enregistrée » sous le nom). `--simple` ouvre
+l'ancienne fenêtre VTK pilotée au clavier : `g` / `x` (garder / supprimer), Ctrl+Z / Ctrl+S,
+`t` / `r` / `h` (transparence / recadrer / aide), `q` (quitter).
 
-La sélection est écrite à côté du STEP (`piece.keep.json`, arêtes décrites par leurs points :
-indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automatiquement** :
+La sélection est écrite à côté du STEP (`piece.keep.json`, arêtes et faces décrites par leurs
+points : indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automatiquement**.
+Une sélection vaut demande de SC8R : une pièce d'une famille maillée en tétra direct (non plane)
+est alors maillée en SC8R. Sans sélection, si le tétra direct échoue sur une pièce à deux peaux,
+le SC8R est tenté ensuite (le maillage tétra raté est gardé sous `piece.tet.FAILED.inp`).
+
+- **face régulière** : retrouvée par ses points (une face de la peau opposée est reportée sur la
+  peau de référence en vis-à-vis) ; ses 4 coins sont les plus forts virages du contour, ses
+  côtés opposés reçoivent le même nombre de segments (pair), en accord avec les faces voisines en
+  rangées. Refus motivé dans le journal et la page de résultat sinon (pas 4 coins nets, nombres
+  de segments incompatibles avec les voisines, face libérée par la recette) : la face est alors
+  maillée en libre ;
 
 - **arête à garder** (ligne de lâcher sur la peau de dessus) : projetée selon la normale sur la
   peau d'en face (face moule) et imprimée dans le STEP (découpe OCP, solide contrôlé : validité,
@@ -134,10 +151,10 @@ indépendant de la numérotation) ; `stepmesher mesh piece.stp` la lit **automat
   motivé dans le journal sinon (faces non tangentes, ligne sélectionnée en partie).
 
 Le rapport JSON (`edges`) et le journal donnent le détail (lignes retrouvées, imprimées,
-supprimées). Options : `--out` (autre fichier), `--size` (finesse d'affichage),
-`--screenshot img.png` (image sans fenêtre), `--simple` (fenêtre VTK sans boutons),
-`--config` (configuration passée au maillage lancé par le bouton). `[edges] enabled = false`
-ignore les sélections.
+supprimées, faces régulières). Options : `--out` (autre fichier), `--size` (finesse
+d'affichage), `--port` (défaut 8770, ou le suivant libre), `--no-browser`, `--screenshot img.png`
+(image sans fenêtre), `--simple` (fenêtre VTK au clavier), `--config` (configuration passée au
+maillage lancé par le bouton). `[edges] enabled = false` ignore les sélections.
 
 ## 3. Sorties (par pièce, dans `-o`)
 

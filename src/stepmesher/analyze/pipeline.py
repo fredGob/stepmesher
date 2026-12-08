@@ -74,6 +74,9 @@ class PartAnalysis:
     kept_curves: list = field(default_factory=list)
     removed_curves: list = field(default_factory=list)
     user_edges: dict = field(default_factory=dict)
+    # faces de la peau de référence à mailler en rangées régulières (choix de l'utilisateur),
+    # numéros de brep
+    regular_faces: list = field(default_factory=list)
 
     def to_json(self) -> dict:
         d = asdict(self)
@@ -254,6 +257,43 @@ def user_edges(cfg, msgs: list) -> dict:
                 + (f" ; introuvables : {lost['keep']} gardée(s), {lost['remove']} à supprimer"
                    if lost["keep"] or lost["remove"] else ""))
     return dict(kept_curves=sorted(out["kept_curves"]), removed_curves=sorted(out["removed_curves"]), user_edges=info)
+
+
+def user_faces(cfg, st, ref_faces, opp_faces, t_max: float, diag: float, msgs: list) -> dict:
+    """Faces « à mailler en rangées régulières » choisies par l'utilisateur (`regular_faces` du
+    fichier des lignes : points pris sur chaque face) -> faces de la peau de RÉFÉRENCE (numéros de
+    brep). Face cliquée sur l'autre peau : faces de référence d'en face (points rapprochés de la
+    peau de référence à moins de 2 épaisseurs). Chant : ignoré (signalé)."""
+    lf = cfg.data.get("edges", {}).get("lines_file", "")
+    if not lf or not Path(lf).exists():
+        return {}
+    recs = json.loads(Path(lf).read_text()).get("regular_faces", [])
+    if not recs:
+        return {}
+    from ..edgesel import match_faces
+    ref, opp = set(int(f) for f in ref_faces), set(int(f) for f in opp_faces)
+    tol = max(0.3, 2e-4 * diag)            # triangulation d'affichage vs triangulation d'analyse
+    on_ref = np.isin(st.face, sorted(ref))
+    out: set[int] = set()
+    lost = chant = 0
+    for P in recs:
+        P = np.asarray(P, float).reshape(-1, 3)
+        fs = set(match_faces(P, st.P, st.T, st.face, tol)["faces"])
+        if fs & ref:
+            out |= fs & ref
+            continue
+        if fs and not fs & opp:
+            chant += 1
+            continue
+        m2 = match_faces(P, st.P, st.T[on_ref], st.face[on_ref], 2.0 * max(t_max, 0.1))
+        if m2["faces"]:
+            out |= set(m2["faces"])
+        else:
+            lost += 1
+    msgs.append(f"faces régulières de l'utilisateur : {len(recs)} choisie(s) -> {len(out)} face(s) de peau"
+                + (f" ; {chant} chant(s) ignoré(s)" if chant else "")
+                + (f" ; {lost} introuvable(s)" if lost else ""))
+    return dict(regular_faces=sorted(out))
 
 
 def _mid_points(curves) -> list:
@@ -438,6 +478,10 @@ def prepare_part(step_path: str | Path, workdir: str | Path, cfg, reference_skin
         ue = user_edges(cfg, msgs)
     except Exception as e:  # noqa: BLE001
         msgs.append(f"arêtes de l'utilisateur : correspondance en échec ({type(e).__name__}: {e})"[:200])
+    try:
+        ue.update(user_faces(cfg, st, ref_faces, opp_faces, float(cls.get("t_p90") or t_ref or 1.0), diag, msgs))
+    except Exception as e:  # noqa: BLE001
+        msgs.append(f"faces régulières de l'utilisateur : correspondance en échec ({type(e).__name__}: {e})"[:200])
     skin = _virtual_skin(brep, workdir, cfg, ref_faces, flank_faces, face_curves, diag, msgs,
                          cfg.target_size(diag, t_ref if t_ref and t_ref > 0 else 1.0),
                          ue.get("kept_curves", []), ue.get("removed_curves", []))
