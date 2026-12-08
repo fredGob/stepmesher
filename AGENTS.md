@@ -26,8 +26,9 @@ C:\Users\SA516207\WORK\.venv\Scripts\Activate.ps1
   sorties — cosmétique, ignorer.
 - `cadquery-ocp` (kernel OpenCASCADE, module `OCP`) est installé dans ce venv.
 - `stepmesher pick` (08/12/2026, 2e version) : application dans le NAVIGATEUR (serveur Flask
-  local, style fe_solver). Flask est déjà dans ce venv (partagé avec fe_solver) ; vtk.js est pris
-  dans le dossier `fe_solver*` voisin (`viewer\vendor\vtk.js`), sinon téléchargé une fois.
+  local, style fe_solver). Flask est déjà dans ce venv (partagé avec fe_solver) ; vtk.js est livré
+  avec stepmesher (`src\stepmesher\web\vendor\vtk.js`) depuis le 08/12 : **aucun téléchargement**
+  (avant : `urllib.error` sur le poste, Python ne passe pas le proxy de l'entreprise).
   PySide6 n'est plus utilisé. Après avoir téléchargé une nouvelle version du dépôt dans un AUTRE
   dossier, refaire `pip install -e . --no-deps` dans ce dossier : la commande `stepmesher`
   exécute le code du dossier de la dernière installation.

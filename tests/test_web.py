@@ -166,3 +166,35 @@ def test_web_page_in_browser(step, tmp_path):
     sel = EdgeSelection.load(sidecar_path(step))
     assert len(sel.faces_by_action("regular")) == 1 and len(sel.faces_by_action("source")) == 1
     assert len(sel.records) == 1
+
+
+# ----------------------------------------------------------------------------- vtk.js hors ligne
+
+def test_vtkjs_is_shipped():
+    """vtk.js est livré avec stepmesher : `pick` marche sans réseau (poste d'entreprise)."""
+    from stepmesher.web import server
+    assert (server.VENDOR / "vtk.js").stat().st_size > 1_000_000
+    assert server.find_vtkjs() is not None
+
+
+def test_ensure_vtkjs_survives_blocked_network(tmp_path, monkeypatch, capsys):
+    """Copie absente et téléchargement bloqué (proxy) : pas d'exception, message clair, None."""
+    import urllib.error
+    from stepmesher.web import server
+
+    def blocked(*a, **k):
+        raise urllib.error.URLError("proxy refusé")
+    monkeypatch.setattr(server, "find_vtkjs", lambda: None)
+    monkeypatch.setattr(server, "VENDOR", tmp_path / "vendor")
+    monkeypatch.setattr(server.urllib.request, "urlopen", blocked)
+    assert server.ensure_vtkjs() is None
+    out = capsys.readouterr().out
+    assert "téléchargement impossible" in out and "navigateur" in out
+
+
+def test_vendor_route_redirects_to_cdn_without_local_copy():
+    """Sans copie locale, /vendor/vtk.js renvoie le navigateur vers le CDN (proxy du poste)."""
+    from stepmesher.web.server import VTKJS_URL, Session, create_app
+    c = create_app(Session(None), None).test_client()
+    r = c.get("/vendor/vtk.js")
+    assert r.status_code == 302 and r.headers["Location"] == VTKJS_URL

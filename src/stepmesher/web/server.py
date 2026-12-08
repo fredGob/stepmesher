@@ -100,20 +100,24 @@ def kill_tree(pid: int) -> None:
 
 
 def find_vtkjs() -> Path | None:
-    """vtk.js déjà présent : variable STEPMESHER_VTKJS, copie locale, ou fe_solver voisin
-    (dossier fe_solver* à côté de stepmesher ou du dossier courant)."""
+    """vtk.js déjà présent : variable STEPMESHER_VTKJS, copie livrée avec stepmesher
+    (web/vendor/vtk.js), sinon un fe_solver voisin (dossier fe_solver* à côté du dépôt, du
+    dossier courant ou du venv, ou dans le dossier personnel)."""
     cands = []
     if os.environ.get("STEPMESHER_VTKJS"):
         cands.append(Path(os.environ["STEPMESHER_VTKJS"]))
     cands.append(VENDOR / "vtk.js")
     roots = []
-    for r in (HERE.parents[2].parent if len(HERE.parents) > 2 else None, Path.cwd(), Path.cwd().parent):
+    repo = HERE.parents[2] if len(HERE.parents) > 2 else None
+    for r in (repo.parent if repo else None, Path.cwd(), *list(Path.cwd().parents)[:3],
+              Path(sys.prefix).parent, Path.home(), Path.home() / "WORK"):
         if r is not None and r not in roots:
             roots.append(r)
     for r in roots:
         try:
             for d in sorted(r.glob("fe_solver*")):
                 cands.append(d / "viewer" / "vendor" / "vtk.js")
+                cands.append(d / "topopt" / "gui" / "static" / "vendor" / "vtk.js")
         except OSError:
             continue
     for c in cands:
@@ -125,19 +129,31 @@ def find_vtkjs() -> Path | None:
     return None
 
 
-def ensure_vtkjs() -> Path:
+def ensure_vtkjs() -> Path | None:
+    """Copie locale de vtk.js ; à défaut, un téléchargement est tenté. En échec (réseau
+    d'entreprise : Python ne passe pas le proxy), None : la page le demande alors directement
+    au navigateur, qui, lui, connaît le proxy (`/vendor/vtk.js` redirige vers le CDN)."""
     p = find_vtkjs()
     if p is not None:
         return p
-    VENDOR.mkdir(parents=True, exist_ok=True)
     dst = VENDOR / "vtk.js"
-    print("téléchargement de vtk.js (2,5 Mo, une seule fois) ...", flush=True)
-    with urllib.request.urlopen(VTKJS_URL, timeout=120) as r:
-        data = r.read()
-    tmp = dst.with_suffix(".part")
-    tmp.write_bytes(data)
-    tmp.replace(dst)
-    return dst
+    print("vtk.js absent : téléchargement (2,5 Mo, une seule fois) ...", flush=True)
+    try:
+        VENDOR.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(VTKJS_URL, timeout=30) as r:
+            data = r.read()
+        if len(data) < 1_000_000:
+            raise OSError(f"fichier reçu trop petit ({len(data)} octets)")
+        tmp = dst.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(dst)
+        return dst
+    except Exception as e:                       # URLError, SSL, proxy, droits d'écriture...
+        print(f"  téléchargement impossible ({type(e).__name__}: {e})\n"
+              f"  -> la page chargera vtk.js par le navigateur ({VTKJS_URL}).\n"
+              f"  Pour travailler hors ligne : enregistrer ce fichier sous {dst}\n"
+              f"  (ou indiquer son chemin dans la variable STEPMESHER_VTKJS).", flush=True)
+        return None
 
 
 _BROWSE = r"""
@@ -541,7 +557,7 @@ def read_result(step: Path, with_mesh: bool = True) -> dict | None:
 
 # --------------------------------------------------------------------------- application
 def create_app(session: Session, vtkjs: Path | None):
-    from flask import Flask, jsonify, request, send_file, send_from_directory
+    from flask import Flask, jsonify, redirect, request, send_file, send_from_directory
 
     app = Flask(__name__, static_folder=None)
 
@@ -559,7 +575,7 @@ def create_app(session: Session, vtkjs: Path | None):
     @app.get("/vendor/vtk.js")
     def vendor():
         if vtkjs is None or not Path(vtkjs).exists():
-            return err("vtk.js introuvable", 404)
+            return redirect(VTKJS_URL, 302)          # le navigateur passe par le proxy du poste
         return send_file(vtkjs, mimetype="text/javascript", max_age=3600)
 
     @app.get("/api/state")

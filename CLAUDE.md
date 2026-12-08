@@ -22,7 +22,7 @@ stepmesher pick piece.stp                           # application dans le naviga
                                                    # (lu automatiquement par `stepmesher mesh`), « Mailler » + résultat ;
                                                    # `pick` seul = choix du fichier dans la page ; `--simple` = fenêtre VTK
 stepmesher mesh piece.stp -o out --elements sc8r    # type d'éléments imposé (auto par défaut)
-pytest -m "not real"                               # 170 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
+pytest -m "not real"                               # 173 tests synthétiques, ~3 min (-n 3 ; VTK : xvfb-run ;
                                                    # test navigateur si Playwright Node présent)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
@@ -530,7 +530,7 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   plus proche à l'écran parmi celles de la face pointée et de ses voisines, 14 px), `app.js`
   (déroulé Pièce / Arêtes / Faces régulières / Maillage / Résultat, enregistrement différé
   350 ms, annuler, `window.SM` pour les essais). vtk.js 37.3.0 : `STEPMESHER_VTKJS`, copie
-  `web/vendor/` (ignorée par git), dossier `fe_solver*` voisin, sinon téléchargement.
+  `web/vendor/` (LIVRÉE dans le dépôt depuis le 08/12, voir plus bas), dossier `fe_solver*` voisin.
   **Qt (`pick/gui.py`) supprimé**, `--simple` garde la fenêtre VTK. Tests `tests/test_web.py`
   (API complète + arrêt + vraie page via `tests/web_drive.js` si Playwright Node).
 - **Face source (Fred : « choisir la face source à mailler en quad, et appliquer un sweep
@@ -552,6 +552,17 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   n'était pas créé -> TOUS les essais S plantaient (FileNotFoundError à l'écriture du JSON) ; le
   dernier recours « sans plancher » (qui crée son dossier) masquait le défaut sur une plaque
   simple. Test `test_failed_tet_direct_falls_back_to_sc8r` (aucun essai S planté).
+- **08/12 soir — Fred : « une erreur urllib.error »** au lancement de `stepmesher pick` : seul appel
+  réseau du code = téléchargement de vtk.js (`ensure_vtkjs`) quand aucune copie n'est trouvée ;
+  sur le poste Airbus, Python ne passe pas le proxy (le navigateur, si). Corrigé : (1) vtk.js
+  (identique à `fe_solver/viewer/vendor/vtk.js`, sha1 0785ffe5) LIVRÉ dans
+  `src/stepmesher/web/vendor/` (+ `README.txt` licence BSD-3 Kitware ; retiré du `.gitignore` ;
+  `package-data`) ; (2) téléchargement en échec -> message + None, jamais d'exception ;
+  `/vendor/vtk.js` sans copie -> redirection 302 vers le CDN (le navigateur passe le proxy) ;
+  (3) page : bandeau rouge si vtk.js ne charge pas du tout (`onerror`) ; (4) recherche de
+  fe_solver élargie (dossier du venv, dossiers parents du dossier courant, `~`, `~/WORK`). Tests
+  `test_vtkjs_is_shipped`, `test_ensure_vtkjs_survives_blocked_network`,
+  `test_vendor_route_redirects_to_cdn_without_local_copy`.
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

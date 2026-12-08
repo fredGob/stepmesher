@@ -29,7 +29,7 @@ stepmesher = "stepmesher.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stepmesher = ["default.toml", "web/static/*"]
+stepmesher = ["default.toml", "web/static/*", "web/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

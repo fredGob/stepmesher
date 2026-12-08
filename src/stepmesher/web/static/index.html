@@ -66,7 +66,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="vendor/vtk.js"></script>
+<script src="vendor/vtk.js" onerror="document.body.insertAdjacentHTML('afterbegin', '<div class=&quot;vtk-missing&quot;>Bibliothèque 3D (vtk.js) introuvable : ni copie locale, ni accès à cdn.jsdelivr.net. Voir le message dans la console de <code>stepmesher pick</code>.</div>')"></script>
 <script src="static/scene.js"></script>
 <script src="static/app.js"></script>
 </body>

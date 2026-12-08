@@ -37,8 +37,10 @@ pip install -e .[clean]     # cadquery-ocp 7.8.x (la 8.0 casse l'absorption des 
 ```
 
 `stepmesher pick` s'ouvre dans le navigateur (serveur local Flask, installé avec stepmesher ; avec
-`pip install -e . --no-deps` : `pip install flask`). La bibliothèque d'affichage vtk.js est prise
-dans un dossier `fe_solver*` voisin s'il existe, sinon téléchargée une fois (2,5 Mo).
+`pip install -e . --no-deps` : `pip install flask`). La bibliothèque d'affichage vtk.js (2,5 Mo,
+licence BSD) est **livrée avec stepmesher** (`src/stepmesher/web/vendor/`) : aucun accès réseau. Si
+elle manquait, le navigateur la chargerait depuis cdn.jsdelivr.net (il passe le proxy du poste,
+Python non) ; `STEPMESHER_VTKJS` = chemin d'une autre copie.
 
 ## 2. Utilisation
 
