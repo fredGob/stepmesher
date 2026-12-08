@@ -544,6 +544,10 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   Web : étape « Face source » (première après Pièce, ouverte au chargement ; couleur sarcelle,
   bouton Automatique), `selection.source`, « Côté source » dans le résultat. Tests
   `test_user_source_side` (dessus / dessous : nœuds 1-4 des SC8R sur la face cliquée), test_web.
+  **Décision de Fred** : seule la face cliquée est colorée (pas d'analyse des peaux dans la page,
+  ~1-2 min) : « colorer la source suffit ». LIM531005200 : côté intérieur (= choix auto) 9 653
+  SC8R, jacobien min 0,51, 2,5 min ; côté extérieur 10 424 SC8R, 0,46, 10,5 min (variantes brute
+  et profonde essayées car le 1er essai n'est pas parfait ; la nettoyée gagne).
 - **Bug corrigé (même jour)** : repli tétra direct raté -> SC8R : le dossier `sc8r_after_tet`
   n'était pas créé -> TOUS les essais S plantaient (FileNotFoundError à l'écriture du JSON) ; le
   dernier recours « sans plancher » (qui crée son dossier) masquait le défaut sur une plaque
