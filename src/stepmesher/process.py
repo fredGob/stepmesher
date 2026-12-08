@@ -243,8 +243,8 @@ def process_part(step: Path, out_dir: Path, cfg: Config, reference_skin: str | N
             cfg.data["general"]["elements"] = "sc8r"
             report["budget_extra_s"] = time.time() - T0
             report["tet_direct_failed"] = tet_rep
-            report.pop("status", None)
-            report.pop("reasons", None)
+            for k in ("status", "reasons", "fallback_reason"):
+                report.pop(k, None)
             w, b = _sc8r_pass(pa, v_clean["analysis_json"], work / "sc8r_after_tet", cfg, report, T0, tag="S")
             v_clean = dict(v_clean, tet_direct=None, winner=w, best=b)
         if v_clean["no_skin"]:
