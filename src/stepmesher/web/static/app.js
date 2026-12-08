@@ -75,7 +75,7 @@ function stepSummary(id) {
     const c = counts();
     switch (id) {
         case 'part': return S.scene ? S.scene.step : S.loading ? 'lecture…' : '';
-        case 'source': return !S.scene ? '' : S.source != null ? `face ${S.source}` : 'automatique';
+        case 'source': return !S.scene ? '' : S.source != null ? `côté face ${S.source}` : 'automatique';
         case 'edges': return !S.scene ? '' : c.keep + c.remove ? `${c.keep} à garder, ${c.remove} à supprimer` : 'aucune';
         case 'faces': return !S.scene ? '' : c.faces ? `${c.faces} face${c.faces > 1 ? 's' : ''}` : 'aucune';
         case 'mesh': return S.job && S.job.running ? `en cours… ${num(S.job.elapsed)} s` : S.result ? 'fait' : '';
@@ -182,11 +182,13 @@ const PANELS = {
     source() {
         return `<h1>Face source</h1>
         <p class="lead">Le côté source de la tôle est maillé en quads, puis balayé selon sa normale jusqu'à
-          l'autre peau : un élément SC8R dans l'épaisseur. Cliquez une face de ce côté : <b>tout le côté
-          qui la porte</b> devient la source.</p>
-        <dl class="counts one"><div class="source"><dt>face source</dt>
-          <dd>${S.source != null ? `Face ${S.source}` : 'automatique'}</dd></div></dl>
-        <p class="hint">${S.source != null ? 'Un clic sur la même face revient au choix automatique.'
+          l'autre peau : un élément SC8R dans l'épaisseur. <b>Un seul clic suffit</b> : cliquez UNE face de
+          ce côté, <b>tout le côté qui la porte</b> devient la source.</p>
+        <dl class="counts one"><div class="source"><dt>côté source</dt>
+          <dd>${S.source != null ? `côté de la face ${S.source}` : 'automatique'}</dd></div></dl>
+        <p class="hint">${S.source != null
+            ? 'Toutes les faces de ce côté suivent : inutile de les cliquer (seule la face cliquée est colorée). '
+              + 'Un clic sur une autre face change de côté ; sur la même face, retour au choix automatique.'
             : 'Automatique : peau la moins découpée si l\'épaisseur varie, sinon la peau intérieure.'}</p>
         <div class="actions">
           <button type="button" class="secondary" id="undo" ${S.undo.length ? '' : 'disabled'}>Annuler</button>
@@ -425,8 +427,12 @@ function pickFace(face) {
 }
 function pickSource(face) {
     pushUndo();
-    S.source = S.source === face ? null : face;
+    const before = S.source;
+    S.source = before === face ? null : face;
     changed();
+    toast(S.source == null ? 'Source : choix automatique'
+        : before == null ? `Tout le côté de la face ${face} sera la source (inutile de cliquer les autres faces)`
+        : `Source déplacée sur le côté de la face ${face}`);
 }
 
 function onPick(info, e) {
@@ -461,7 +467,7 @@ function updateLegend() {
     L.innerHTML = Scene.display() === 'mesh'
         ? it('#b0caE8', 'Élément') + it('#de4034', 'Hors cibles') + it('var(--keep)', 'Arête gardée')
         : it('var(--keep)', 'À garder') + it('var(--remove)', 'À supprimer') + it('#80a6e6', 'Face régulière') +
-          it('#4aa8a0', 'Face source');
+          it('#4aa8a0', 'Face source (tout son côté)');
 }
 
 function setDisplay(d) {

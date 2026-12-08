@@ -569,6 +569,10 @@ restent, des faces qui se maillent en régulier, et avoir un mesh à la fin surt
   introuvable. Corrigé : `Session.open` rend le chemin absolu (guillemets de « Copier en tant que
   chemin » retirés), `MeshJob` / config / keep_path absolus. Test `test_web_mesh_with_relative_path`
   (reproduit l'erreur avec l'ancien code). Leçon : tester la CLI avec des chemins relatifs.
+- **Fred (08/12) : « je ne peux sélectionner qu'une seule face source, c'est normal ? »** -> il pensait
+  devoir cliquer toutes les faces du côté ; comportement GARDÉ (1 clic = tout le côté), page
+  clarifiée : « Un seul clic suffit », « côté de la face N », message à chaque clic, légende
+  « Face source (tout son côté) ». Pas de sources multiples par zone (non demandé).
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),
