@@ -103,10 +103,62 @@ def cmd_inspect(a):
     return 0
 
 
+def _choose_step(start: Path | None = None, gui: bool = True) -> Path | None:
+    """Pièce STEP choisie quand `stepmesher pick` est lancé sans fichier (ou avec un dossier) :
+    fenêtre de choix (tkinter, sinon zenity), sinon liste numérotée dans le terminal.
+    None si l'utilisateur annule ou s'il n'y a aucun STEP."""
+    import os
+    start = Path(start) if start else Path.cwd()
+    pattern = " ".join(f"*{e}" for e in sorted(STEP_EXT))
+    if gui:
+        try:                                            # Windows, Linux avec python3-tkinter
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            got = filedialog.askopenfilename(title="stepmesher pick : pièce STEP à ouvrir", initialdir=str(start),
+                                             filetypes=[("STEP", pattern), ("Tous les fichiers", "*")])
+            root.destroy()
+            return Path(got) if got else None
+        except Exception:  # noqa: BLE001  (tkinter absent ou pas d'affichage)
+            pass
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            import subprocess
+            try:                                        # Linux GNOME (Fedora)
+                r = subprocess.run(["zenity", "--file-selection", "--title=stepmesher pick : pièce STEP à ouvrir",
+                                    f"--filename={start}/", f"--file-filter=STEP | {pattern}"],
+                                   capture_output=True, text=True)
+                return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+            except FileNotFoundError:
+                pass
+    # terminal : STEP du dossier et de ses sous-dossiers
+    found = sorted(q for q in start.rglob("*") if q.suffix in STEP_EXT and ".work" not in q.parts)[:200]
+    if not found:
+        print(f"aucun fichier STEP dans {start}", file=sys.stderr)
+        return None
+    for k, q in enumerate(found, 1):
+        print(f"{k:4d}  {q.relative_to(start)}")
+    try:
+        rep = input("numéro de la pièce à ouvrir (Entrée = annuler) : ").strip()
+    except EOFError:
+        return None
+    if not rep.isdigit() or not 1 <= int(rep) <= len(found):
+        return None
+    return found[int(rep) - 1]
+
+
 def cmd_pick(a):
     """Fenêtre VTK de sélection des arêtes à garder / supprimer -> <pièce>.keep.json."""
     from .edgesel import EdgeSelection, sidecar_path
-    step = Path(a.file)
+    if not a.file or Path(a.file).is_dir():
+        # `stepmesher pick` seul (ou un dossier) : choix de la pièce dans une fenêtre
+        step = _choose_step(Path(a.file) if a.file else None)
+        if step is None:
+            print("aucune pièce choisie", file=sys.stderr)
+            return 1
+        print(f"pièce : {step}")
+    else:
+        step = Path(a.file)
     if not step.exists():
         print(f"introuvable : {step}", file=sys.stderr)
         return 2
@@ -191,7 +243,7 @@ def main(argv=None):
     si.set_defaults(fn=cmd_inspect)
 
     sp = sub.add_parser("pick", help="fenêtre VTK : choisir les arêtes à garder / supprimer (piece.keep.json)")
-    sp.add_argument("file")
+    sp.add_argument("file", nargs="?", help="pièce STEP (absente ou dossier : fenêtre de choix du fichier)")
     sp.add_argument("--config", help="fichier TOML surchargeant la configuration par défaut")
     sp.add_argument("--out", help="fichier de sélection (défaut : <pièce>.keep.json à côté du STEP)")
     sp.add_argument("--size", type=float, metavar="MM", help="taille des triangles d'affichage")

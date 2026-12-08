@@ -18,8 +18,9 @@ stepmesher inspect piece.stp                        # analyse seule
 stepmesher validate out/piece.inp                   # validateur interne
 stepmesher dump-config                              # config par défaut (src/stepmesher/default.toml)
 stepmesher pick piece.stp                           # VTK : arêtes à garder / supprimer -> piece.keep.json
-                                                   # (lu automatiquement par `stepmesher mesh`)
-pytest -m "not real"                               # 159 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
+                                                   # (lu automatiquement par `stepmesher mesh`) ; `pick` seul
+                                                   # = choix du fichier (fenêtre tkinter/zenity, sinon liste)
+pytest -m "not real"                               # 160 tests synthétiques, ~2 min (4 cœurs, -n 4 ; VTK : xvfb-run)
 pytest -m real                                     # 7 tests sur stps_test/, ~20 min
 cp -r src /tmp/vN_src && tools/run_campaign.sh campagne/parts_stp_echelle result_vN 10 /tmp/vN_src
                                                    # campagne en parallèle (Linux), 1 processus/pièce
@@ -465,6 +466,11 @@ arête par arête + ligne tangente entière (Maj+clic) + arêtes à SUPPRIMER ; 
   nombre de segments à tous les arcs (R40 ... R5 : 1-2 mm au coin intérieur) ou reporte tout le
   décalage sur une bande (rampe intérieure dégradée, quad à 0,09). `align_columns` n'y fait rien :
   les sommets de raccord arc/droite sont des ancrages fixes.
+- **08/12 — Fred : « si je fais `stepmesher pick` j'ai une erreur d'argument »** (il tapait la
+  commande SEULE ; les noms réels sont du type `part_002_D_NF5320406201.stp`, dossiers à espaces
+  possibles). Corrigé : fichier facultatif (`cli._choose_step`) -> fenêtre de choix (tkinter, sinon
+  zenity si affichage), sinon liste numérotée des STEP du dossier. Leçon : donner des commandes
+  qui marchent telles quelles, sans chemin à deviner.
 
 Piste de travail du 28/09 (points 1 à 3 faits depuis : diagnostic, régularité, topologie) :
 1. diagnostic chiffré sur part_004 puis sur toute `result_v7` : par pli (toutes ses faces),

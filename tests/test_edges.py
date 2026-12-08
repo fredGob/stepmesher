@@ -387,3 +387,26 @@ def test_band_cuts_variable_width_band_left_free():
     cuts, n, msgs = _band_cuts(_ring(out, inn), [_ring_poly(out), _ring_poly(inn)], tol=0.05)
     assert n == 0 and not cuts
     assert any("largeur trop variable" in m for m in msgs), msgs
+
+
+# ----------------------------------------------------------------------------- ligne de commande
+
+def test_pick_without_file_asks_for_the_step(tmp_path, monkeypatch, capsys):
+    """`stepmesher pick` sans fichier ne s'arrête plus sur une erreur d'argument : la pièce est
+    choisie (ici dans la liste du terminal, sans fenêtre)."""
+    from stepmesher import cli
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "piece_1.stp").write_text("x")
+    (tmp_path / "piece_2.STEP").write_text("x")
+    (tmp_path / "notes.txt").write_text("x")
+    monkeypatch.setattr("builtins.input", lambda *_: "2")
+    got = cli._choose_step(tmp_path, gui=False)
+    out = capsys.readouterr().out
+    assert "piece_1.stp" in out and "piece_2.STEP" in out and "notes" not in out
+    assert got == tmp_path / "piece_2.STEP"
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    assert cli._choose_step(tmp_path, gui=False) is None          # Entrée : annuler
+    # sans fichier : plus d'erreur d'argument, la pièce choisie est ouverte (ici : annulé)
+    monkeypatch.setattr(cli, "_choose_step", lambda start=None, gui=True: None)
+    assert cli.main(["pick"]) == 1
+    assert "aucune pièce choisie" in capsys.readouterr().err

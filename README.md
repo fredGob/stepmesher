@@ -96,7 +96,9 @@ Code retour : 0 si toutes les pièces sont `OK`, `OK_APPROX` ou `OK_TET`, 1 sino
 ### 2.1 Arêtes imposées par l'utilisateur (`stepmesher pick`)
 
 Pour une pièce composite à lâchers de plis, le maillage automatique ne sait pas quelles lignes
-comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre VTK :
+comptent. `stepmesher pick piece.stp` ouvre la pièce dans une fenêtre VTK. `stepmesher pick`
+**seul** (ou suivi d'un dossier) demande d'abord la pièce : fenêtre de choix de fichier
+(tkinter, sinon zenity sous Linux), sinon liste numérotée des STEP du dossier dans le terminal.
 
 | Action | Effet |
 |---|---|
